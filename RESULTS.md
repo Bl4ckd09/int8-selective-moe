@@ -40,13 +40,33 @@ Key findings:
 1. **Selective 2-bit MoE prevents catastrophic collapse.** Quantizing all linear layers to 2-bit (`uniform_w2`, 2.50 bits/wt) explodes perplexity from 9.62 to **1661.53** and produces pure gibberish. Keeping shared experts and attention at dynamic INT8 and the router at BF16 (`selective_w2_int8`, 3.00 bits/wt) cuts perplexity **104x** down to **15.98**, shrinks peak VRAM **4.09x** (29.42 GB -> **7.19 GB**), and gets all three probes right (`17 * 24 = 408`, valid Python `max()` function, `Tokyo`).
 2. **Protecting shared experts and the router is the critical lever.** The ablation `selective_w2_quant_router_shared` keeps attention at INT8 but drops shared experts and the router to 2-bit. Perplexity collapses to **3331.64** with immediate EOS on all probes, proving that spending just **0.34 extra bits/weight** (0.58 GB) on shared experts and the router accounts for the entire recovery.
 3. **Selective 4-bit + INT8 nears lossless BF16.** `selective_w4_int8` hits **9.99 PPL** (+0.37 over BF16) at **10.31 GB** peak VRAM (2.85x smaller than BF16), beating `uniform_w4` (10.24 PPL).
-4. **Throughput note.** `GroupwiseQuantLinear` dequantizes packed 2-bit/4-bit weights in PyTorch on the fly (`~810-882 tok/s` vs `2739 tok/s` BF16). A fused W2A16/W4A16 dequant-GEMM kernel (Marlin or Triton) is needed to turn the 4x memory reduction into a decode speedup.
+4. **End-to-end fused Triton W4A16/W2A16 speedup (`results/moe_fused_l40s.json`).** Replacing PyTorch on-the-fly dequantization in `GroupwiseQuantLinear` with our fused Triton K-packed int32 kernel lifts end-to-end `Qwen/Qwen1.5-MoE-A2.7B-Chat` throughput by **1.44x to 1.48x** (surpassing `uniform_w8a8`'s 1124.7 tok/s at less than half the VRAM):
+
+| Scheme (L40S, 16,384 tokens) | Unfused PyTorch tok/s | Fused Triton tok/s | End-to-End Speedup | Peak VRAM (GB) | WikiText-2 PPL |
+|---|---:|---:|---:|---:|---:|
+| `selective_w4_int8` | 882.0 | **1271.5** | **1.44x** | 10.30 | 10.02 |
+| `selective_w2_int8` | 857.8 | **1270.4** | **1.48x** | 7.19 | 16.01 |
+
+## Track C: Fused Triton W4A16 / W2A16 Microbenchmark (`results/lowbit_bench_l40s.json`)
+
+Compares `triton_fused_w4` and `triton_fused_w2` (K-packed int32 weights dequantized in registers inside `tl.dot`) against PyTorch unpacked dequant (`pytorch_dequant`) and BF16 cuBLAS across Qwen1.5-MoE expert shapes (`1408x2048`, `2048x1408`) and dense LLM shapes (`4096x4096`). Max absolute error vs PyTorch dequant reference is **0.00000** across all 8 shapes and both bit widths.
+
+| Shape `(M, N, K)` | Bits | PyTorch dequant ms | Fused Triton ms | Speedup vs PyTorch | BF16 cuBLAS ms |
+|---|---:|---:|---:|---:|---:|
+| `(1, 1408, 2048)` | 4 / 2 | 0.105 / 0.104 | **0.051 / 0.051** | **2.06x / 2.04x** | 0.014 |
+| `(16, 1408, 2048)` | 4 / 2 | 0.104 / 0.103 | **0.051 / 0.051** | **2.02x / 2.02x** | 0.016 |
+| `(512, 1408, 2048)` | 4 / 2 | 0.103 / 0.110 | **0.052 / 0.052** | **1.98x / 2.10x** | 0.020 |
+| `(16, 2048, 1408)` | 4 / 2 | 0.111 / 0.105 | **0.051 / 0.050** | **2.16x / 2.10x** | 0.015 |
+| `(16, 4096, 4096)` | 4 / 2 | 0.659 / 0.587 | **0.051 / 0.050** | **12.88x / 11.69x** | 0.022 |
+| `(512, 4096, 4096)` | 4 / 2 | 0.642 / 0.608 | **0.112 / 0.097** | **5.75x / 6.25x** | 0.070 |
+| `(2048, 4096, 4096)` | 4 / 2 | 0.891 / 0.822 | **0.402 / 0.374** | **2.21x / 2.20x** | 0.263 |
 
 ## Reproduce
 
 ```bash
 uv run --extra dev pytest -v
 PYTHONPATH=src modal-pick run modal_app.py --mode int8
+PYTHONPATH=src modal-pick run modal_app.py --mode lowbit
 PYTHONPATH=src modal-pick run modal_app.py --mode moe
 PYTHONPATH=src uv run python -m int8_selective_moe.report results/
 ```

@@ -19,6 +19,13 @@ TRACK_B = (
     ("Packed weights (GB)", "packed_weight_gb", ".3f"),
     ("BF16 weights (GB)", "bf16_weight_gb", ".3f"),
 )
+TRACK_C = (
+    ("M", "m", "d"), ("N", "n", "d"), ("K", "k", "d"), ("Bits", "bits", "d"),
+    ("Method", "method", "s"), ("Latency (ms)", "latency_ms", ".3f"),
+    ("Speedup vs BF16", "speedup_vs_bf16", ".3f"),
+    ("Speedup vs PyTorch dequant", "speedup_vs_pytorch_dequant", ".3f"),
+    ("Max abs error", "max_abs_err", ".5f"), ("Effective GB/s", "effective_gb_s", ".2f"),
+)
 
 
 def _table(columns, rows):
@@ -33,6 +40,7 @@ def render_report(directory: Path) -> str:
     for title, pattern, columns in (
         ("Track A — Dynamic INT8", "int8_bench_*.json", TRACK_A),
         ("Track B — Selective MoE", "moe_selective_*.json", TRACK_B),
+        ("Track C — Fused W4A16/W2A16", "lowbit_bench_*.json", TRACK_C),
     ):
         for path in sorted(directory.glob(pattern)):
             payload = json.loads(path.read_text(encoding="utf-8"))

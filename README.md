@@ -1,9 +1,10 @@
 # int8-selective-moe
 
-Two inference benchmarks on an NVIDIA L40S (budget estimate: $1.99/hour).
+Three inference benchmarks on an NVIDIA L40S (budget estimate: $1.99/hour).
 
 - **Track A: dynamic W8A8.** Quantize weights once to symmetric INT8 per output channel. At inference, one Triton kernel quantizes activations per row; an autotuned Tensor Core matmul reads row-major `[N, K]` weights as `W.T` by stride, accumulates INT32, then dequantizes and adds bias in FP32 before returning BF16. The benchmark compares against BF16 cuBLAS and dynamic `torch._int_mm` using 25 warmups and the median of 100 CUDA-event timings. Shapes are `(M, N, K)`. For `M=16`, `torch._int_mm` computes `W @ X.T` and transposes the accumulator because the CUDA API requires more than 16 left rows.
-- **Track B: selective MoE.** Quantize `Qwen/Qwen1.5-MoE-A2.7B-Chat` by module role. Low-bit weights are stored as a packed bit stream with FP16 scales and affine offsets (64 weights per group by default, padded along K). W2/W3 search nine clip ratios to minimize per-group squared reconstruction error; this is affine quantization, not the IQ2/Q2_K format. Each low-bit linear dequantizes for its forward pass without retaining unpacked weights. This saves resident weight memory, not necessarily time.
+- **Track B: selective MoE.** Quantize `Qwen/Qwen1.5-MoE-A2.7B-Chat` by module role. Low-bit weights use FP16 scales and affine offsets (64 weights per group by default, padded along K). W2/W3 search nine clip ratios to minimize per-group squared reconstruction error; this is affine quantization, not the IQ2/Q2_K format. W2/W4 fuse dequantization and GEMM for CUDA BF16 inputs with Triton. W3 and unsupported devices or input dtypes unpack weights for each forward.
+- **Track C: fused W4A16/W2A16.** Compare fused Triton with BF16 cuBLAS and PyTorch dequantization followed by BF16 GEMM at MoE and LLM shapes. Error and PyTorch speedup use the dequantization reference at the same bit width. Effective bandwidth counts logical input, output, and weight traffic, not measured DRAM traffic.
 
 | Scheme | Routed experts | Shared experts | Router (incl. shared gate) | Attention |
 | --- | --- | --- | --- | --- |
@@ -34,7 +35,8 @@ Authenticate Modal first. If you do not have the `modal-pick` wrapper, use `uv r
 PYTHONPATH=src modal-pick run modal_app.py --mode int8
 PYTHONPATH=src modal-pick run modal_app.py --mode moe
 PYTHONPATH=src modal-pick run modal_app.py --mode moe --schemes 'bf16,selective_w2_int8' --smoke
+PYTHONPATH=src modal-pick run modal_app.py --mode lowbit
 uv run python -m int8_selective_moe.report results/
 ```
 
-Modal caches Hugging Face downloads in `int8-selective-moe-hf-cache` and writes results locally to `results/int8_bench_l40s.json` and `results/moe_selective_l40s.json`. Smoke and full runs use the same result filename; keep copies if comparing them. On an existing CUDA machine with the GPU dependencies listed in `modal_app.py`, run either `python -m int8_selective_moe.bench_int8 --output PATH` or `python -m int8_selective_moe.bench_moe --output PATH`; the latter accepts space-separated `--schemes` and `--smoke`.
+Modal caches Hugging Face downloads in `int8-selective-moe-hf-cache` and writes results locally to `results/int8_bench_l40s.json`, `results/moe_selective_l40s.json`, and `results/lowbit_bench_l40s.json`. MoE smoke and full runs use the same result filename; keep copies if comparing them. On an existing CUDA machine with the GPU dependencies listed in `modal_app.py`, run `python -m int8_selective_moe.bench_<mode> --output PATH`; `bench_moe` also accepts space-separated `--schemes` and `--smoke`.

@@ -27,6 +27,8 @@ from int8_selective_moe.triton_int8_kernel import (
     quantize_activations_per_row_triton,
     triton_int8_matmul,
 )
+from int8_selective_moe.triton_lowbit_kernel import HAS_TRITON as HAS_LOWBIT_TRITON
+from int8_selective_moe.triton_lowbit_kernel import pack_int32_k, unpack_int32_k
 
 
 @pytest.mark.parametrize("quantize", [quantize_weights_int8, quantize_activations_per_row_ref])
@@ -142,6 +144,68 @@ def test_groupwise_clip_search_does_not_increase_mse(bits):
     assert mse(True) < mse(False)
 
 
+@pytest.mark.parametrize("bits", [2, 4])
+@pytest.mark.parametrize("k", [64, 71])
+def test_int32_k_pack_roundtrip(bits, k):
+    pack = 32 // bits
+    k_pad = math.ceil(k / 64) * 64
+    generator = torch.Generator().manual_seed(42)
+    codes = torch.randint(1 << bits, (5, k_pad), generator=generator, dtype=torch.uint8)
+    codes[0, :pack] = (1 << bits) - 1
+    packed = pack_int32_k(codes, bits)
+    assert packed.shape == (k_pad // pack, 5) and packed.is_contiguous()
+    assert packed.dtype == torch.int32 and packed[0, 0].item() == -1
+    word = sum(code << (bits * lane) for lane, code in enumerate(codes[1, pack:2 * pack].tolist()))
+    assert packed[1, 1].item() & 0xFFFF_FFFF == word
+    torch.testing.assert_close(unpack_int32_k(packed, k_pad, bits), codes)
+    torch.testing.assert_close(unpack_int32_k(packed, k, bits), codes[:, :k])
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4])
+@pytest.mark.parametrize(("k", "group_size", "dtype"), [(71, 64, torch.bfloat16), (17, 5, torch.float32)])
+def test_groupwise_linear_cpu(bits, k, group_size, dtype):
+    generator = torch.Generator().manual_seed(43)
+    w = torch.randn(11, k, generator=generator, dtype=dtype)
+    x = torch.randn(2, 3, 2 * k, generator=generator, dtype=dtype)[..., ::2]
+    bias = torch.randn(11, generator=generator, dtype=dtype)
+    state = quantize_groupwise_asym(w, bits, group_size)
+    layer = GroupwiseQuantLinear(state, bias)
+    ref = nn.functional.linear(x, dequantize_groupwise_asym(state, dtype), bias)
+    torch.testing.assert_close(layer(x), ref, atol=0, rtol=0)
+    k_pad = math.ceil(k / group_size) * group_size
+    packed_bytes = math.ceil(11 * k_pad * bits / 8)
+    if bits != 3:
+        pack = 32 // bits
+        assert layer.qweight.shape == (math.ceil(k_pad / pack), 11)
+        assert layer.qweight.dtype == torch.int32 and layer.qweight.is_contiguous()
+        assert layer.scales.shape == (k_pad // group_size, 11)
+        assert layer.scales.is_contiguous() and layer.zeros.is_contiguous()
+        packed_bytes = math.ceil(k_pad / pack) * 11 * 4
+    assert layer.weight_bytes() == packed_bytes + 4 * 11 * (k_pad // group_size)
+
+
+@pytest.mark.skipif(not (HAS_LOWBIT_TRITON and torch.cuda.is_available()), reason="requires CUDA and Triton")
+@pytest.mark.parametrize("bits", [2, 4])
+@pytest.mark.parametrize(("k", "group_size", "has_bias"), [(71, 64, True), (135, 24, False)])
+def test_triton_groupwise_linear_parity(bits, k, group_size, has_bias, monkeypatch):
+    device, dtype = "cuda", torch.bfloat16
+    generator = torch.Generator(device=device).manual_seed(44)
+    w = torch.randn(137, k, generator=generator, device=device, dtype=dtype) / math.sqrt(k)
+    x = torch.randn(3, 5, 2 * k, generator=generator, device=device, dtype=dtype)[..., ::2]
+    bias = torch.randn(137, generator=generator, device=device, dtype=dtype) if has_bias else None
+    state = quantize_groupwise_asym(w, bits, group_size)
+    layer = GroupwiseQuantLinear(state, bias)
+    ref_weight = dequantize_groupwise_asym(state)
+
+    def unexpected_dequant(*args):
+        pytest.fail("CUDA BF16 forward materialized the full dequantized weight")
+
+    monkeypatch.setattr("int8_selective_moe.selective_moe._dequantize_groupwise_codes", unexpected_dequant)
+    for inputs in (x[0, 0], x, x[:0]):
+        ref = nn.functional.linear(inputs, ref_weight, bias)
+        torch.testing.assert_close(layer(inputs), ref, atol=0.004, rtol=0.016)
+
+
 class TinyMoE(nn.Module):
     def __init__(self):
         super().__init__()
@@ -226,9 +290,16 @@ def test_report_cli(tmp_path):
                    speedup=1.25, tflops=4.29, max_abs_err=0.012, rel_l2_err=0.009, cosine_sim=0.999937)
     track_b = dict(scheme="selective_w2_int8", perplexity=8.1, tokens_per_second=218.3,
                    peak_vram_gb=5.2, effective_bits=3.05, packed_weight_gb=2.9, bf16_weight_gb=10.5)
-    for filename, row in [("int8_bench_example.json", track_a), ("moe_selective_example.json", track_b)]:
+    track_c = dict(m=1, n=1408, k=2048, bits=2, method="triton_fused_w2", latency_ms=0.05,
+                   speedup_vs_bf16=1.5, speedup_vs_pytorch_dequant=3.0, max_abs_err=0, effective_gb_s=22.5)
+    for filename, row in [
+        ("int8_bench_example.json", track_a), ("moe_selective_example.json", track_b),
+        ("lowbit_bench_example.json", track_c),
+    ]:
         (tmp_path / filename).write_text(json.dumps({"results": [row]}))
     result = subprocess.run([sys.executable, "-m", "int8_selective_moe.report", str(tmp_path)],
                             capture_output=True, text=True, check=True)
     assert "| 16 | 4096 | 4096 | triton_dyn_int8 | 0.125 |" in result.stdout
     assert "| selective_w2_int8 | 8.10 | 218.3 | 5.200 | 3.050 | 2.900 | 10.500 |" in result.stdout
+    assert "Track C — Fused W4A16/W2A16" in result.stdout
+    assert "| 1 | 1408 | 2048 | 2 | triton_fused_w2 | 0.050 | 1.500 | 3.000 | 0.00000 | 22.50 |" in result.stdout

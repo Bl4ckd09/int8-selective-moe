@@ -5,6 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from .int8_linear import DynamicInt8Linear
+from .triton_lowbit_kernel import HAS_TRITON, pack_int32_k, triton_groupwise_linear, unpack_int32_k
 
 
 ROLES = ("routed_expert", "shared_expert", "router", "attention", "other")
@@ -93,6 +94,10 @@ def dequantize_groupwise_asym(qstate: dict, dtype=torch.bfloat16) -> torch.Tenso
     scales, zeros = qstate["scales"], qstate["zeros"]
     size = qstate["group_size"]
     codes = _unpack(qstate["qweight"], scales.numel() * size, qstate["bits"])
+    return _dequantize_groupwise_codes(codes, scales, zeros, n, k, size, dtype)
+
+
+def _dequantize_groupwise_codes(codes, scales, zeros, n, k, size, dtype):
     values = codes.reshape(n, scales.shape[1], size).float()
     values.mul_(scales.unsqueeze(-1)).add_(zeros.unsqueeze(-1))
     return values.reshape(n, scales.shape[1] * size)[:, :k].to(dtype).contiguous()
@@ -103,8 +108,18 @@ class GroupwiseQuantLinear(nn.Module):
         super().__init__()
         self.out_features, self.in_features = self.orig_shape = qstate["orig_shape"]
         self.bits, self.group_size = qstate["bits"], qstate["group_size"]
-        for name in ("qweight", "scales", "zeros"):
-            self.register_buffer(name, qstate[name])
+        qweight, scales, zeros = (qstate[name] for name in ("qweight", "scales", "zeros"))
+        if self.bits in (2, 4):
+            k_pad = scales.shape[1] * self.group_size
+            codes = _unpack(qweight, self.out_features * k_pad, self.bits).reshape(self.out_features, k_pad)
+            # Nonstandard group sizes can leave a partial word at the end of each row.
+            if padding := -k_pad % (32 // self.bits):
+                codes = F.pad(codes, (0, padding))
+            qweight = pack_int32_k(codes, self.bits)
+            scales, zeros = scales.t().contiguous(), zeros.t().contiguous()
+        self.register_buffer("qweight", qweight)
+        self.register_buffer("scales", scales)
+        self.register_buffer("zeros", zeros)
         self.register_buffer("bias", bias)
 
     @classmethod
@@ -118,6 +133,15 @@ class GroupwiseQuantLinear(nn.Module):
         return sum(t.numel() * t.element_size() for t in (self.qweight, self.scales, self.zeros))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.bits in (2, 4):
+            if HAS_TRITON and x.is_cuda and x.dtype == torch.bfloat16:
+                return triton_groupwise_linear(
+                    x, self.qweight, self.scales, self.zeros, self.in_features, self.bits, self.group_size, self.bias,
+                )
+            scales, zeros = self.scales.t(), self.zeros.t()
+            codes = unpack_int32_k(self.qweight, scales.shape[1] * self.group_size, self.bits)
+            weight = _dequantize_groupwise_codes(codes, scales, zeros, *self.orig_shape, self.group_size, x.dtype)
+            return F.linear(x, weight, self.bias)
         state = {name: getattr(self, name) for name in ("qweight", "scales", "zeros", "orig_shape", "bits", "group_size")}
         return F.linear(x, dequantize_groupwise_asym(state, x.dtype), self.bias)
 

@@ -159,14 +159,42 @@ PRESETS = {
 }
 
 
+def _is_qwen_moe_block(module: nn.Module) -> bool:
+    if not all(hasattr(module, attr) for attr in (
+        "experts", "gate", "shared_expert", "shared_expert_gate", "top_k",
+    )):
+        return False
+    experts = module.experts
+    return bool(len(experts)) and all(hasattr(experts[0], attr) for attr in ("gate_proj", "up_proj", "down_proj"))
+
+
 @torch.no_grad()
-def apply_moe_quantization(model: nn.Module, scheme: str, group_size: int = 64) -> dict:
+def apply_moe_quantization(
+    model: nn.Module, scheme: str, group_size: int = 64, grouped_moe: bool = False,
+) -> dict:
     """Replace linears in a BF16 model; omit lm_head from linear-weight metrics."""
     if scheme not in PRESETS:
         raise ValueError(f"Unknown scheme {scheme!r}; choose from {', '.join(PRESETS)}")
     counts = dict.fromkeys(ROLES, 0)
     replaced = dict.fromkeys(ROLES, 0)
     params = packed_bytes = 0
+    routed_fmt = PRESETS[scheme].get("routed_expert", "bf16")
+    if grouped_moe and routed_fmt in ("w2", "w4"):
+        from .triton_grouped_moe import GroupedQuantMoEBlock
+
+        bits = int(routed_fmt[1:])
+        moe_names = [name for name, module in model.named_modules() if name and _is_qwen_moe_block(module)]
+        for name in moe_names:
+            block = model.get_submodule(name)
+            for expert in block.experts:
+                for proj in (expert.gate_proj, expert.up_proj, expert.down_proj):
+                    counts["routed_expert"] += 1
+                    params += proj.weight.numel()
+                    replaced["routed_expert"] += 1
+            grouped = GroupedQuantMoEBlock.from_qwen2_moe_block(block, bits, group_size)
+            packed_bytes += grouped.weight_bytes()
+            parent, _, child = name.rpartition(".")
+            setattr(model.get_submodule(parent) if parent else model, child, grouped)
     # Snapshot paths, not modules: old weights can be freed after each replacement.
     paths = [name for name, module in model.named_modules() if name and isinstance(module, nn.Linear)]
     for name in paths:

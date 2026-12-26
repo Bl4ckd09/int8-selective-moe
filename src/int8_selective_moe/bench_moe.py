@@ -77,6 +77,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="JSON output path")
     parser.add_argument("--schemes", nargs="+", metavar="SCHEME", help="schemes to evaluate (default: all presets)")
     parser.add_argument("--smoke", action="store_true", help="evaluate 4 chunks instead of 32")
+    parser.add_argument("--grouped", action="store_true", help="fuse routed experts into one grouped W2/W4 kernel")
     args = parser.parse_args()
 
     import torch
@@ -120,7 +121,7 @@ def main():
         ).eval()
         try:
             with torch.inference_mode():
-                stats = apply_moe_quantization(model, scheme)
+                stats = apply_moe_quantization(model, scheme, grouped_moe=args.grouped)
                 metrics = _evaluate(model, chunks)
                 probes = _generate_probes(model, tokenizer)
             results.append({"scheme": scheme, **stats, **metrics, "probes": probes})
@@ -136,6 +137,7 @@ def main():
         "dataset_config": DATASET_CONFIG,
         "dataset_split": "test",
         "smoke": args.smoke,
+        "grouped": args.grouped,
         "chunk_count": chunk_count,
         "chunk_size": CHUNK_SIZE,
         "input_tokens": token_count,

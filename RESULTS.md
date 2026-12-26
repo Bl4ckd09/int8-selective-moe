@@ -40,12 +40,13 @@ Key findings:
 1. **Selective 2-bit MoE prevents catastrophic collapse.** Quantizing all linear layers to 2-bit (`uniform_w2`, 2.50 bits/wt) explodes perplexity from 9.62 to **1661.53** and produces pure gibberish. Keeping shared experts and attention at dynamic INT8 and the router at BF16 (`selective_w2_int8`, 3.00 bits/wt) cuts perplexity **104x** down to **15.98**, shrinks peak VRAM **4.09x** (29.42 GB -> **7.19 GB**), and gets all three probes right (`17 * 24 = 408`, valid Python `max()` function, `Tokyo`).
 2. **Protecting shared experts and the router is the critical lever.** The ablation `selective_w2_quant_router_shared` keeps attention at INT8 but drops shared experts and the router to 2-bit. Perplexity collapses to **3331.64** with immediate EOS on all probes, proving that spending just **0.34 extra bits/weight** (0.58 GB) on shared experts and the router accounts for the entire recovery.
 3. **Selective 4-bit + INT8 nears lossless BF16.** `selective_w4_int8` hits **9.99 PPL** (+0.37 over BF16) at **10.31 GB** peak VRAM (2.85x smaller than BF16), beating `uniform_w4` (10.24 PPL).
-4. **End-to-end fused Triton W4A16/W2A16 speedup (`results/moe_fused_l40s.json`).** Replacing PyTorch on-the-fly dequantization in `GroupwiseQuantLinear` with our fused Triton K-packed int32 kernel lifts end-to-end `Qwen/Qwen1.5-MoE-A2.7B-Chat` throughput by **1.44x to 1.48x** (surpassing `uniform_w8a8`'s 1124.7 tok/s at less than half the VRAM):
+4. **End-to-end kernel progression (`results/moe_fused_l40s.json`, `results/moe_grouped_l40s.json`).** Replacing PyTorch on-the-fly dequantization with per-expert fused Triton cut HBM weight round-trips (`1.44x-1.48x`), and collapsing the 60-expert sequential loop into 2 grouped Triton launches per layer (`gate_up` + `down`, 48 launches total instead of 4,320) delivered **5.09x to 5.32x end-to-end throughput over stock HF BF16** on Modal L40S:
 
-| Scheme (L40S, 16,384 tokens) | Unfused PyTorch tok/s | Fused Triton tok/s | End-to-End Speedup | Peak VRAM (GB) | WikiText-2 PPL |
-|---|---:|---:|---:|---:|---:|
-| `selective_w4_int8` | 882.0 | **1271.5** | **1.44x** | 10.30 | 10.02 |
-| `selective_w2_int8` | 857.8 | **1270.4** | **1.48x** | 7.19 | 16.01 |
+| Scheme (L40S, 16,384 tokens) | Unfused PyTorch tok/s | Per-Expert Triton tok/s | Grouped MoE Triton tok/s | Speedup vs BF16 | Peak VRAM (GB) | WikiText-2 PPL |
+|---|---:|---:|---:|---:|---:|---:|
+| `bf16` (HF sequential 60 experts) | 2718.0 | 2718.0 | 2718.0 | 1.00x | 29.42 | 9.62 |
+| `selective_w4_int8` | 882.0 | 1271.5 | **13824.8** | **5.09x** | 10.32 | 9.99 |
+| `selective_w2_int8` | 857.8 | 1270.4 | **14451.8** | **5.32x** | **7.19** | 16.04 |
 
 ## Track C: Fused Triton W4A16 / W2A16 Microbenchmark (`results/lowbit_bench_l40s.json`)
 
@@ -68,5 +69,6 @@ uv run --extra dev pytest -v
 PYTHONPATH=src modal-pick run modal_app.py --mode int8
 PYTHONPATH=src modal-pick run modal_app.py --mode lowbit
 PYTHONPATH=src modal-pick run modal_app.py --mode moe
+PYTHONPATH=src modal-pick run modal_app.py --mode moe --grouped --schemes bf16,selective_w4_int8,selective_w2_int8
 PYTHONPATH=src uv run python -m int8_selective_moe.report results/
 ```

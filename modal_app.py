@@ -24,13 +24,16 @@ RESULTS = {
 
 
 @app.function(image=image, gpu="L40S", timeout=3600, volumes={"/hf-cache": cache})
-def benchmark(mode: str, schemes: list[str], smoke: bool) -> str:
-    path = Path("/tmp") / RESULTS[mode]
+def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False) -> str:
+    name = "moe_grouped_l40s.json" if grouped and mode == "moe" else RESULTS[mode]
+    path = Path("/tmp") / name
     cmd = [sys.executable, "-m", f"int8_selective_moe.bench_{mode}", "--output", str(path)]
     if schemes:
         cmd.extend(["--schemes", *schemes])
     if smoke:
         cmd.append("--smoke")
+    if grouped:
+        cmd.append("--grouped")
     try:
         subprocess.run(cmd, check=True)
     finally:
@@ -40,14 +43,15 @@ def benchmark(mode: str, schemes: list[str], smoke: bool) -> str:
 
 
 @app.local_entrypoint()
-def main(mode: str = "int8", schemes: str = "", smoke: bool = False):
+def main(mode: str = "int8", schemes: str = "", smoke: bool = False, grouped: bool = False):
     if mode not in RESULTS:
         raise SystemExit(f"--mode must be one of: {', '.join(RESULTS)}")
-    if mode != "moe" and (schemes or smoke):
-        raise SystemExit("--schemes and --smoke require --mode moe")
+    if mode != "moe" and (schemes or smoke or grouped):
+        raise SystemExit("--schemes, --smoke, and --grouped require --mode moe")
     selected = schemes.replace(",", " ").split()
-    payload = benchmark.remote(mode, selected, smoke)
-    path = Path("results") / RESULTS[mode]
+    payload = benchmark.remote(mode, selected, smoke, grouped)
+    name = "moe_grouped_l40s.json" if grouped else RESULTS[mode]
+    path = Path("results") / name
     path.parent.mkdir(exist_ok=True)
     path.write_text(payload, encoding="utf-8")
     print(path)

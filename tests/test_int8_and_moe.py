@@ -27,6 +27,7 @@ from int8_selective_moe.triton_int8_kernel import (
     quantize_activations_per_row_triton,
     triton_int8_matmul,
 )
+from int8_selective_moe.triton_grouped_moe import GroupedQuantMoEBlock, build_moe_tile_map, moe_block_m
 from int8_selective_moe.triton_lowbit_kernel import HAS_TRITON as HAS_LOWBIT_TRITON
 from int8_selective_moe.triton_lowbit_kernel import pack_int32_k, unpack_int32_k
 
@@ -303,3 +304,183 @@ def test_report_cli(tmp_path):
     assert "| selective_w2_int8 | 8.10 | 218.3 | 5.200 | 3.050 | 2.900 | 10.500 |" in result.stdout
     assert "Track C — Fused W4A16/W2A16" in result.stdout
     assert "| 1 | 1408 | 2048 | 2 | triton_fused_w2 | 0.050 | 1.500 | 3.000 | 0.00000 | 22.50 |" in result.stdout
+
+
+def _assert_tile_map(flat_ids, num_experts, block_m):
+    tile_expert_ids, tile_token_ids, num_tiles = build_moe_tile_map(flat_ids, num_experts, block_m)
+    m_total = flat_ids.numel()
+    max_tiles = (m_total + block_m - 1) // block_m + num_experts
+    assert tile_expert_ids.shape == (max_tiles,) and tile_expert_ids.dtype == torch.int32
+    assert tile_token_ids.shape == (max_tiles * block_m,) and tile_token_ids.dtype == torch.int32
+    assert num_tiles.shape == (1,) and num_tiles.dtype == torch.int32
+    active = int(num_tiles.item())
+    tokens = tile_token_ids[: active * block_m].view(active, block_m)
+    experts = tile_expert_ids[:active]
+    covered = tokens[tokens >= 0]
+    assert covered.numel() == m_total
+    assert covered.unique().numel() == m_total
+    assert set(covered.tolist()) == set(range(m_total))
+    for tile in range(active):
+        live = tokens[tile][tokens[tile] >= 0]
+        assert live.numel() > 0
+        assert (flat_ids[live.long()] == experts[tile]).all()
+        if tile and experts[tile] == experts[tile - 1]:
+            assert (tokens[tile - 1] >= 0).sum() == block_m
+    if active < max_tiles:
+        assert (tile_token_ids[active * block_m :] == -1).all()
+    counts = torch.bincount(flat_ids, minlength=num_experts)
+    expect_tiles = int(((counts + block_m - 1) // block_m).sum())
+    assert active == expect_tiles
+
+
+@pytest.mark.parametrize(("m_total", "num_experts", "seed"), [(4, 8, 1), (128, 8, 2), (7, 6, 3)])
+def test_build_moe_tile_map_coverage(m_total, num_experts, seed):
+    generator = torch.Generator().manual_seed(seed)
+    flat_ids = torch.randint(num_experts, (m_total,), generator=generator)
+    if m_total >= 4:
+        flat_ids[0] = 0
+        flat_ids[1] = num_experts - 1
+    block_m = moe_block_m(m_total)
+    _assert_tile_map(flat_ids, num_experts, block_m)
+    _assert_tile_map(flat_ids, num_experts, 16)
+
+
+def test_build_moe_tile_map_empty_experts():
+    flat_ids = torch.tensor([1, 1, 5, 5, 5, 1, 5], dtype=torch.int64)
+    _assert_tile_map(flat_ids, 8, 4)
+    tile_expert_ids, _, num_tiles = build_moe_tile_map(flat_ids, 8, 4)
+    used = set(tile_expert_ids[: int(num_tiles.item())].tolist())
+    assert used == {1, 5}
+
+
+class _QwenExpert(nn.Module):
+    def __init__(self, hidden, intermediate):
+        super().__init__()
+        self.gate_proj = nn.Linear(hidden, intermediate, bias=False)
+        self.up_proj = nn.Linear(hidden, intermediate, bias=False)
+        self.down_proj = nn.Linear(intermediate, hidden, bias=False)
+
+    def forward(self, x):
+        return self.down_proj(nn.functional.silu(self.gate_proj(x)) * self.up_proj(x))
+
+
+class _QwenSparseMoe(nn.Module):
+    def __init__(self, hidden=64, intermediate=32, shared=48, experts=4, top_k=2):
+        super().__init__()
+        self.gate = nn.Linear(hidden, experts, bias=False)
+        self.experts = nn.ModuleList(_QwenExpert(hidden, intermediate) for _ in range(experts))
+        self.shared_expert = _QwenExpert(hidden, shared)
+        self.shared_expert_gate = nn.Linear(hidden, 1, bias=False)
+        self.top_k = top_k
+        self.norm_topk_prob = True
+        self.num_experts = experts
+
+    def forward(self, hidden_states):
+        batch, seq, dim = hidden_states.shape
+        hidden_states = hidden_states.view(-1, dim)
+        router_logits = self.gate(hidden_states)
+        routing_weights = nn.functional.softmax(router_logits, dim=1, dtype=torch.float)
+        routing_weights, selected = torch.topk(routing_weights, self.top_k, dim=-1)
+        if self.norm_topk_prob:
+            routing_weights /= routing_weights.sum(dim=-1, keepdim=True)
+        routing_weights = routing_weights.to(hidden_states.dtype)
+        final = hidden_states.new_zeros(hidden_states.shape)
+        expert_mask = nn.functional.one_hot(selected, num_classes=self.num_experts).permute(2, 1, 0)
+        for expert_idx in range(self.num_experts):
+            idx, top_x = torch.where(expert_mask[expert_idx])
+            current = self.experts[expert_idx](hidden_states[top_x]) * routing_weights[top_x, idx, None]
+            final.index_add_(0, top_x, current.to(hidden_states.dtype))
+        shared = nn.functional.sigmoid(self.shared_expert_gate(hidden_states)) * self.shared_expert(hidden_states)
+        return (final + shared).reshape(batch, seq, dim), router_logits
+
+
+def _quantize_experts_sequential(block, bits, group_size=64):
+    for expert in block.experts:
+        expert.gate_proj = GroupwiseQuantLinear.from_linear(expert.gate_proj, bits, group_size)
+        expert.up_proj = GroupwiseQuantLinear.from_linear(expert.up_proj, bits, group_size)
+        expert.down_proj = GroupwiseQuantLinear.from_linear(expert.down_proj, bits, group_size)
+    return block
+
+
+@pytest.mark.parametrize("bits", [2, 4])
+def test_grouped_quant_moe_block_cpu_parity(bits):
+    torch.manual_seed(7)
+    block = _QwenSparseMoe().bfloat16().eval()
+    grouped = GroupedQuantMoEBlock.from_qwen2_moe_block(block, bits).eval()
+    sequential = _quantize_experts_sequential(block, bits).eval()
+    x = torch.randn(2, 3, 64).bfloat16()
+    with torch.inference_mode():
+        ref, ref_logits = sequential(x)
+        actual, logits = grouped(x)
+    torch.testing.assert_close(logits, ref_logits, atol=0, rtol=0)
+    torch.testing.assert_close(actual, ref, atol=0, rtol=0)
+    packed = 0
+    for expert in sequential.experts:
+        packed += expert.gate_proj.weight_bytes() + expert.up_proj.weight_bytes() + expert.down_proj.weight_bytes()
+    assert grouped.weight_bytes() == packed
+    assert grouped.gate is sequential.gate
+    assert grouped.shared_expert is sequential.shared_expert
+    assert grouped.shared_expert_gate is sequential.shared_expert_gate
+
+
+@pytest.mark.skipif(not (HAS_LOWBIT_TRITON and torch.cuda.is_available()), reason="requires CUDA and Triton")
+@pytest.mark.parametrize("bits", [2, 4])
+def test_grouped_quant_moe_block_cuda_parity(bits):
+    torch.manual_seed(8)
+    block = _QwenSparseMoe().bfloat16().cuda().eval()
+    grouped = GroupedQuantMoEBlock.from_qwen2_moe_block(block, bits).eval()
+    sequential = _quantize_experts_sequential(block, bits).eval()
+    x = torch.randn(2, 8, 64, device="cuda", dtype=torch.bfloat16)
+    with torch.inference_mode():
+        ref, _ = sequential(x)
+        actual, _ = grouped(x)
+    torch.testing.assert_close(actual, ref, atol=0.02, rtol=0.02)
+
+
+class _GroupedTinyMoE(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.self_attn = nn.Linear(64, 64)
+        self.mlp = _QwenSparseMoe()
+        self.lm_head = nn.Linear(64, 16)
+
+    def forward(self, x):
+        hidden, _ = self.mlp(self.self_attn(x).unsqueeze(0))
+        return self.lm_head(hidden.squeeze(0))
+
+
+@pytest.mark.parametrize("scheme", ["selective_w4_int8", "selective_w2_int8"])
+def test_apply_moe_quantization_grouped(scheme):
+    torch.manual_seed(9)
+    model = _GroupedTinyMoE().bfloat16().eval()
+    bits = 4 if scheme == "selective_w4_int8" else 2
+    stats = apply_moe_quantization(model, scheme, grouped_moe=True)
+    assert isinstance(model.mlp, GroupedQuantMoEBlock) and model.mlp.bits == bits
+    assert isinstance(model.mlp.shared_expert.gate_proj, DynamicInt8Linear)
+    assert isinstance(model.mlp.gate, nn.Linear) and model.mlp.gate.weight.dtype == torch.bfloat16
+    assert isinstance(model.mlp.shared_expert_gate, nn.Linear)
+    assert isinstance(model.self_attn, DynamicInt8Linear)
+    assert stats["counts_by_role"] == {
+        "routed_expert": 12, "shared_expert": 3, "router": 2, "attention": 1, "other": 1,
+    }
+    assert stats["replaced_by_role"] == {
+        "routed_expert": 12, "shared_expert": 3, "router": 0, "attention": 1, "other": 0,
+    }
+    packed = model.mlp.weight_bytes()
+    for layer in (
+        model.mlp.shared_expert.gate_proj, model.mlp.shared_expert.up_proj,
+        model.mlp.shared_expert.down_proj, model.self_attn,
+    ):
+        packed += layer.out_features * (layer.in_features + 4)
+    packed += 2 * (model.mlp.gate.weight.numel() + model.mlp.shared_expert_gate.weight.numel())
+    weights = (
+        12 * 64 * 32 + 3 * 64 * 48 + model.mlp.gate.weight.numel()
+        + model.mlp.shared_expert_gate.weight.numel() + model.self_attn.in_features * model.self_attn.out_features
+    )
+    assert stats["packed_weight_gb"] == packed / 1e9
+    assert stats["bf16_weight_gb"] == 2 * weights / 1e9
+    assert stats["effective_bits"] == 8 * packed / weights
+    x = torch.randn(3, 64).bfloat16()
+    with torch.inference_mode():
+        y = model(x)
+    assert y.shape == (3, 16) and y.dtype == torch.bfloat16 and y.isfinite().all()

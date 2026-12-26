@@ -40,6 +40,7 @@ def render_report(directory: Path) -> str:
     for title, pattern, columns in (
         ("Track A — Dynamic INT8", "int8_bench_*.json", TRACK_A),
         ("Track B — Selective MoE", "moe_selective_*.json", TRACK_B),
+        ("Track B — Grouped MoE", "moe_grouped_*.json", TRACK_B),
         ("Track C — Fused W4A16/W2A16", "lowbit_bench_*.json", TRACK_C),
     ):
         for path in sorted(directory.glob(pattern)):

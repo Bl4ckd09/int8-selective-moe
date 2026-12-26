@@ -64,18 +64,37 @@ Compares `triton_fused_w4` and `triton_fused_w2` (K-packed int32 weights dequant
 
 ## Track D: Grouped-BF16 Baseline & KV-Cache Autoregressive Decode (`results/moe_decode_l40s.json`)
 
-Isolates launch-overhead reduction (`bf16_seq` vs `bf16_grouped`, both BF16) from memory-bandwidth quantization gains (`selective_w4_int8` and `selective_w2_int8` vs `bf16_grouped`) on `Qwen/Qwen1.5-MoE-A2.7B-Chat` (`128`-token prompt -> `64` greedy decode steps with `use_cache=True`, Modal L40S).
+Isolates launch-overhead reduction (`bf16_seq` vs `bf16_grouped`) from memory-bandwidth quantization gains (`selective_w4/w2_int8` and `selective_w4/w2_bf16` vs `bf16_grouped`) on `Qwen/Qwen1.5-MoE-A2.7B-Chat` (`128`-token prompt -> `64` greedy decode steps with `use_cache=True`, Modal L40S).
 
 | Arm | Batch | Prefill tok/s | Decode tok/s | ms/step | Peak VRAM (GB) | Decode vs `bf16_grouped` | Decode vs `bf16_seq` |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `bf16_seq` | 1 / 8 / 32 | 771 / 5500 / 15328 | 8.9 / 60.6 / 205.0 | 112.7 / 132.0 / 156.1 | 28.73 / 29.36 / 31.54 | 0.21x / 0.24x / 0.31x | 1.00x |
-| `bf16_grouped` | 1 / 8 / 32 | 2487 / 13406 / 24547 | 43.4 / 255.6 / 670.5 | 23.0 / 31.3 / 47.7 | 28.73 / 29.36 / 31.54 | 1.00x | 4.88x / 4.22x / 3.27x |
-| `selective_w4_int8` | 1 / 8 / 32 | **3415 / 20832 / 27375** | 28.4 / 227.6 / **918.3** | 35.3 / 35.1 / **34.8** | 9.64 / 10.27 / **12.44** | 0.65x / 0.89x / **1.37x** | 3.19x / 3.76x / **4.48x** |
-| `selective_w2_int8` | 1 / 8 / 32 | **3622 / 21965 / 28447** | 28.1 / 225.4 / **890.5** | 35.6 / 35.5 / **35.9** | 6.51 / 7.14 / **9.31** | 0.65x / 0.88x / **1.33x** | 3.16x / 3.72x / **4.34x** |
+| `bf16_seq` | 1 / 8 / 32 | 686 / 5006 / 14847 | 7.6 / 52.0 / 179.3 | 130.9 / 154.0 / 178.5 | 28.73 / 29.36 / 31.54 | 0.21x / 0.19x / 0.24x | 1.00x |
+| `bf16_grouped` | 1 / 8 / 32 | 2757 / 14980 / 25413 | 36.6 / 273.6 / 745.1 | 27.3 / 29.2 / 42.9 | 28.73 / 29.36 / 31.54 | 1.00x | 4.82x / 5.26x / 4.16x |
+| `selective_w4_int8` | 1 / 8 / 32 | 2976 / 20580 / 27697 | 23.9 / 189.4 / 767.9 | 41.9 / 42.2 / 41.7 | 9.63 / 10.27 / 12.44 | 0.65x / 0.69x / 1.03x | 3.14x / 3.64x / 4.28x |
+| `selective_w2_int8` | 1 / 8 / 32 | 3008 / 21512 / **28933** | 23.7 / 191.6 / 768.4 | 42.2 / 41.8 / 41.6 | 6.51 / 7.14 / **9.31** | 0.65x / 0.70x / 1.03x | 3.12x / 3.68x / 4.29x |
+| `selective_w4_bf16` | 1 / 8 / 32 | **4411** / 18699 / 24867 | **36.0 / 286.9 / 1121.1** | 27.8 / 27.9 / 28.5 | 10.83 / 11.46 / 13.63 | 0.98x / **1.05x / 1.50x** | 4.74x / 5.52x / **6.25x** |
+| `selective_w2_bf16` | 1 / 8 / 32 | **4422** / 19524 / 26061 | **36.2 / 290.6 / 1146.7** | 27.6 / 27.5 / **27.9** | 7.71 / 8.35 / 10.52 | 0.99x / **1.06x / 1.54x** | 4.76x / 5.59x / **6.40x** |
 
 Key findings:
-1. Grouping the 60 experts in BF16 alone (`bf16_grouped`) yields 3.27x-4.88x decode speedup over stock HF sequential BF16.
-2. Against `bf16_grouped`, selective W4/W2 beats BF16 on prefill at every batch size (**1.12x-1.64x**) and crosses over on decode by `batch=32` (**918.3 tok/s** W4 = **1.37x** faster at 2.54x less VRAM; **890.5 tok/s** W2 = **1.33x** faster at 3.39x less VRAM), where active expert weight reads saturate HBM bandwidth. At `batch=1`, `bf16_grouped` stays faster (`43.4` vs `28.4 tok/s`) because dynamic INT8 activation quantization on attention and shared experts adds per-step launch overhead.
+1. Keeping attention and shared experts in BF16 (`selective_w4_bf16` / `selective_w2_bf16`, +1.2 GB VRAM) removes the dynamic INT8 activation-quantization tax at low batch sizes: decode matches `bf16_grouped` at `batch=1` (`36.2` vs `36.6 tok/s`, 3.7x less VRAM), beats it at `batch=8` (`290.6` vs `273.6`), and reaches **1,121-1,147 tok/s** at `batch=32` (**1.50x-1.54x faster than `bf16_grouped`**, **6.25x-6.40x faster than `bf16_seq`**).
+2. `selective_w2_int8` / `selective_w4_int8` remain best for maximum prefill throughput at large batch (`28,933 tok/s` at `batch=32`) and lowest absolute VRAM (`6.51-9.31 GB`).
+
+## Track E: Cross-Model Validation on OLMoE-1B-7B (`results/moe_olmoe_l40s.json`)
+
+Model: `allenai/OLMoE-1B-7B-0924-Instruct` (6.9B total params, 16 layers, 64 routed experts per layer, top-8 routing, **no shared experts**), evaluated with grouped Triton MoE on WikiText-2 test (`16,384` tokens, Modal L40S).
+
+| Scheme | WikiText-2 PPL | Grouped tok/s | Speedup vs BF16 | Peak VRAM (GB) | Eff. bits/wt | Probes (`17*24`, Python, Tokyo) |
+|---|---:|---:|---:|---:|---:|---|
+| `bf16` (grouped) | 14.10 | 15374.3 | 1.00x | 14.10 | 16.00 | valid / valid / Tokyo |
+| `uniform_w4` | 14.57 | 20665.1 | 1.34x | 4.46 | 4.50 | valid / valid / Tokyo |
+| `selective_w4_int8` | **14.40** | 22156.1 | **1.44x** | 4.58 | 4.64 | 408 / valid / Tokyo |
+| `selective_w2_int8` | **24.97** | **23203.3** | **1.51x** | **2.97** | **2.72** | loops / valid / Tokyo |
+| `selective_w2_quant_router_shared` | 31.79 | 22852.5 | 1.49x | 2.96 | 2.72 | loops / valid / Tokyo |
+| `uniform_w2` | 2854.77 | 21098.4 | 1.37x | 2.78 | 2.50 | gibberish / gibberish / gibberish |
+
+Cross-model takeaway:
+1. The selective 2-bit rescue generalizes to OLMoE-1B-7B: `uniform_w2` collapses to **2854.77 PPL** (`"High High High..."`), while `selective_w2_int8` cuts PPL **114x** to **24.97** at **2.97 GB VRAM** (4.76x smaller) and **1.51x** grouped BF16 speed.
+2. Because OLMoE has no shared experts, `selective_w2_quant_router_shared` isolates router quantization alone (31.79 vs 24.97 PPL, +6.82 PPL), while attention protection drives the main 90x rescue (2854.77 -> 31.79 PPL). On Qwen1.5-MoE (with shared experts), shared experts + router are the critical collapse boundary (15.98 vs 3331.64 PPL).
 
 ## Reproduce
 

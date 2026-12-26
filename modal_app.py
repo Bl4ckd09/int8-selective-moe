@@ -22,11 +22,23 @@ RESULTS = {
     "int8": "int8_bench_l40s.json", "moe": "moe_selective_l40s.json", "lowbit": "lowbit_bench_l40s.json",
     "decode": "moe_decode_l40s.json",
 }
+DEFAULT_MOE_MODEL = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
+
+
+def _result_name(mode: str, grouped: bool, model: str = "") -> str:
+    if mode == "moe" and model and model != DEFAULT_MOE_MODEL:
+        slug = "olmoe" if "olmoe" in model.lower() else "".join(
+            ch if ch.isalnum() else "_" for ch in model.rsplit("/", 1)[-1].lower()
+        ).strip("_") or "model"
+        return f"moe_{slug}_l40s.json"
+    if grouped and mode == "moe":
+        return "moe_grouped_l40s.json"
+    return RESULTS[mode]
 
 
 @app.function(image=image, gpu="L40S", timeout=3600, volumes={"/hf-cache": cache})
-def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False) -> str:
-    name = "moe_grouped_l40s.json" if grouped and mode == "moe" else RESULTS[mode]
+def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False, model: str = "") -> str:
+    name = _result_name(mode, grouped, model)
     path = Path("/tmp") / name
     cmd = [sys.executable, "-m", f"int8_selective_moe.bench_{mode}", "--output", str(path)]
     if schemes:
@@ -35,6 +47,8 @@ def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False)
         cmd.append("--smoke")
     if grouped:
         cmd.append("--grouped")
+    if model and mode == "moe":
+        cmd.extend(["--model", model])
     try:
         subprocess.run(cmd, check=True)
     finally:
@@ -44,17 +58,18 @@ def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False)
 
 
 @app.local_entrypoint()
-def main(mode: str = "int8", schemes: str = "", smoke: bool = False, grouped: bool = False):
+def main(mode: str = "int8", schemes: str = "", smoke: bool = False, grouped: bool = False, model: str = ""):
     if mode not in RESULTS:
         raise SystemExit(f"--mode must be one of: {', '.join(RESULTS)}")
     if mode not in ("moe", "decode") and (schemes or smoke or grouped):
         raise SystemExit("--schemes, --smoke, and --grouped require --mode moe or decode")
     if mode == "decode" and grouped:
         raise SystemExit("--grouped requires --mode moe")
+    if model and mode != "moe":
+        raise SystemExit("--model requires --mode moe")
     selected = schemes.replace(",", " ").split()
-    payload = benchmark.remote(mode, selected, smoke, grouped)
-    name = "moe_grouped_l40s.json" if grouped else RESULTS[mode]
-    path = Path("results") / name
+    payload = benchmark.remote(mode, selected, smoke, grouped, model)
+    path = Path("results") / _result_name(mode, grouped, model)
     path.parent.mkdir(exist_ok=True)
     path.write_text(payload, encoding="utf-8")
     print(path)

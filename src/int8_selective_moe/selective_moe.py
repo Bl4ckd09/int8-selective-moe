@@ -153,6 +153,8 @@ PRESETS = {
     "uniform_w2": dict.fromkeys(ROLES[:-1], "w2"),
     "selective_w4_int8": {"routed_expert": "w4", "shared_expert": "int8", "attention": "int8"},
     "selective_w2_int8": {"routed_expert": "w2", "shared_expert": "int8", "attention": "int8"},
+    "selective_w4_bf16": {"routed_expert": "w4"},
+    "selective_w2_bf16": {"routed_expert": "w2"},
     "selective_w2_quant_router_shared": {
         "routed_expert": "w2", "shared_expert": "w2", "router": "w2", "attention": "int8",
     },
@@ -160,9 +162,7 @@ PRESETS = {
 
 
 def _is_qwen_moe_block(module: nn.Module) -> bool:
-    if not all(hasattr(module, attr) for attr in (
-        "experts", "gate", "shared_expert", "shared_expert_gate", "top_k",
-    )):
+    if not all(hasattr(module, attr) for attr in ("experts", "gate", "top_k")):
         return False
     experts = module.experts
     return bool(len(experts)) and all(hasattr(experts[0], attr) for attr in ("gate_proj", "up_proj", "down_proj"))

@@ -1,0 +1,239 @@
+{
+  "model": "allenai/OLMoE-1B-7B-0924-Instruct",
+  "device": "NVIDIA L40S",
+  "dataset": "wikitext",
+  "dataset_config": "wikitext-2-raw-v1",
+  "dataset_split": "test",
+  "smoke": false,
+  "grouped": true,
+  "chunk_count": 32,
+  "chunk_size": 512,
+  "input_tokens": 16384,
+  "scored_tokens": 16352,
+  "throughput_scope": "Input tokens per CUDA-event-timed forward second, excluding warmup, loss, and probes.",
+  "peak_vram_scope": "Peak CUDA allocated GB during evaluation, including resident model, inputs, forwards, and loss; excluding load, quantization, warmup, and probes.",
+  "results": [
+    {
+      "scheme": "bf16",
+      "counts_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 13.425967104,
+      "bf16_weight_gb": 13.425967104,
+      "perplexity": 14.100887112012616,
+      "tokens_per_second": 15374.282897894054,
+      "peak_vram_gb": 14.10413056,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "To calculate 17 times 24, we can follow these steps:\n\n1. Multiply 17 by 24:\n   17 * 24 = (17 * 20) + (17 * 4)\n\n2. Perform the multiplication:\n   17 * 20 = 340\n   17 * 4 = 68\n\n"
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "Here is a Python function that returns the largest element of a non-empty list:\n\n```python\ndef get_largest_element(lst):\n    if len(lst) == 0:\n        return None\n    else:\n        return max(lst)\n```\n\nThis function first checks"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "The capital of Japan is Tokyo."
+        }
+      }
+    },
+    {
+      "scheme": "uniform_w4",
+      "counts_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 0
+      },
+      "effective_bits": 4.5,
+      "packed_weight_gb": 3.776053248,
+      "bf16_weight_gb": 13.425967104,
+      "perplexity": 14.566775380202861,
+      "tokens_per_second": 20665.106419203974,
+      "peak_vram_gb": 4.455134208,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "To find the product of 17 and 24, we can use the multiplication table or perform the calculations manually.\n\n17 * 24 = (10 * 24) + (7 * 24)\n\nHere, we can see that 17 * 24 is equal to the sum of 17 multiplied by 24.\n\n17 *"
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "Here is a Python function that returns the largest element of a non-empty list:\n\n```python\ndef get_largest_element(lst):\n    if len(lst) == 0:\n        return None\n    else:\n        return max(lst)\n```\n\nThis function first checks"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "The capital of Japan is Tokyo."
+        }
+      }
+    },
+    {
+      "scheme": "uniform_w2",
+      "counts_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 0
+      },
+      "effective_bits": 2.5,
+      "packed_weight_gb": 2.09780736,
+      "bf16_weight_gb": 13.425967104,
+      "perplexity": 2854.76927597447,
+      "tokens_per_second": 21098.407812864258,
+      "peak_vram_gb": 2.776495104,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": " High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High"
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": " High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High High"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": " R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R R"
+        }
+      }
+    },
+    {
+      "scheme": "selective_w4_int8",
+      "counts_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 64,
+        "other": 0
+      },
+      "effective_bits": 4.644173695720087,
+      "packed_weight_gb": 3.897032704,
+      "bf16_weight_gb": 13.425967104,
+      "perplexity": 14.398907098123479,
+      "tokens_per_second": 22156.09319681042,
+      "peak_vram_gb": 4.576113664,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "The result of 17 times 24 is 408.\n\nHere's the calculation:\n\n17 * 24 = (10 * 24) + (7 * 24)\n   = 240 + 168\n   = 408\n\nSo, 17 times 24 is equal to 408."
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "Here is a Python function that returns the largest element of a non-empty list:\n\n```python\ndef get_largest_element(lst):\n    if len(lst) == 0:\n        return None\n    else:\n        return max(lst)\n```\n\nThis function takes a"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "The capital of Japan is Tokyo. <https://www.britannica.com/place/Tokyo>"
+        }
+      }
+    },
+    {
+      "scheme": "selective_w2_int8",
+      "counts_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 64,
+        "other": 0
+      },
+      "effective_bits": 2.724773508278663,
+      "packed_weight_gb": 2.286419968,
+      "bf16_weight_gb": 13.425967104,
+      "perplexity": 24.968944090236192,
+      "tokens_per_second": 23203.2685469642,
+      "peak_vram_gb": 2.965107712,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "To calculate 17 times 24, we first need to multiply 17 and 24.\n\n17 x 24 =\n\nTo calculate this, we can use the multiplication table or a calculator.\n\nThe result of 17 times 24 is:\n\n120\n\nSo, 17 times 24 is 120.\n\nThe answer"
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "Here is a Python function that returns the largest element of a non-empty list:\n\n```python\ndef get_largest_element(list_):\n    if list_:\n        return max(list_)\n    else\n        return None\n```\n\nThis function uses the `max()` function to"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "The capital of Japan is Tokyo. Tokyo is the official capital of Japan, as well as the most populous city and the most populous city in Japan."
+        }
+      }
+    },
+    {
+      "scheme": "selective_w2_quant_router_shared",
+      "counts_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 3072,
+        "shared_expert": 0,
+        "router": 16,
+        "attention": 64,
+        "other": 0
+      },
+      "effective_bits": 2.7205560762261793,
+      "packed_weight_gb": 2.282881024,
+      "bf16_weight_gb": 13.425967104,
+      "perplexity": 31.79223343649861,
+      "tokens_per_second": 22852.501899385927,
+      "peak_vram_gb": 2.961568768,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "To calculate 17 times 24, we first need to multiply 17 by 24.\n\n17 x 24 =\n\nTo calculate this, we simply multiply 17 by 24.\n\nThe result of this calculation is:\n\n17 x 24 =\n\nThe result of 17 times 24 is:\n\nThe final result"
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": " Here is a Python function that returns the largest element of a non-empty list:\n\n```python\ndef get_largest_element(list_):\n    if list_ == []:\n        return \"List is empty\"\n    else:\n        max_element = list_[0]\n"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": " The capital of Japan is Tokyo. Tokyo is the main city and administrative center of Japan's national government."
+        }
+      }
+    }
+  ]
+}

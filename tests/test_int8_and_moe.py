@@ -114,6 +114,10 @@ def test_integer_reference_bfloat16_accumulation():
     ("model.layers.4.mlp.experts.3.up_proj", "routed_expert"),
     ("model.layers.4.mlp.router.classifier", "router"),
     ("model.layers.2.mlp.gate_proj", "other"),
+    ("model.layers.0.mlp.experts.0.up_proj", "routed_expert"),
+    ("model.layers.15.mlp.experts.63.down_proj", "routed_expert"),
+    ("model.layers.15.mlp.gate", "router"),
+    ("model.layers.15.self_attn.o_proj", "attention"),
 ])
 def test_classify_moe_module(name, role):
     assert classify_moe_module(name) == role
@@ -237,6 +241,8 @@ def test_quantize_all_presets():
         "uniform_w2": ("w2", "w2", "w2", "w2"),
         "selective_w4_int8": ("w4", "int8", "bf16", "int8"),
         "selective_w2_int8": ("w2", "int8", "bf16", "int8"),
+        "selective_w4_bf16": ("w4", "bf16", "bf16", "bf16"),
+        "selective_w2_bf16": ("w2", "bf16", "bf16", "bf16"),
         "selective_w2_quant_router_shared": ("w2", "w2", "w2", "int8"),
     }
     assert set(PRESETS) == set(expected)
@@ -285,8 +291,8 @@ def test_quantize_all_presets():
     # Uniform W4 cannot be larger than selective W4: it also compresses the
     # attention, shared expert and router that selective W4 leaves wider.
     descending = [effective[name] for name in (
-        "bf16", "uniform_w8a8", "selective_w4_int8", "uniform_w4", "selective_w2_int8",
-        "selective_w2_quant_router_shared", "uniform_w2",
+        "bf16", "uniform_w8a8", "selective_w4_bf16", "selective_w4_int8", "uniform_w4",
+        "selective_w2_bf16", "selective_w2_int8", "selective_w2_quant_router_shared", "uniform_w2",
     )]
     assert all(a > b for a, b in zip(descending, descending[1:]))
 
@@ -521,6 +527,67 @@ def test_grouped_bf16_moe_block_cpu_parity():
     assert grouped.shared_expert is block.shared_expert
     assert grouped.shared_expert_gate is block.shared_expert_gate
     assert grouped.gate_up_w.shape == (4, 64, 64) and grouped.down_w.shape == (4, 32, 64)
+
+
+class _OlmoeSparseMoe(nn.Module):
+    def __init__(self, hidden=64, intermediate=32, experts=4, top_k=2):
+        super().__init__()
+        self.gate = nn.Linear(hidden, experts, bias=False)
+        self.experts = nn.ModuleList(_QwenExpert(hidden, intermediate) for _ in range(experts))
+        self.top_k = top_k
+        self.norm_topk_prob = False
+        self.num_experts = experts
+
+    def forward(self, hidden_states):
+        batch, seq, dim = hidden_states.shape
+        hidden_states = hidden_states.view(-1, dim)
+        router_logits = self.gate(hidden_states)
+        routing_weights = nn.functional.softmax(router_logits, dim=1, dtype=torch.float)
+        routing_weights, selected = torch.topk(routing_weights, self.top_k, dim=-1)
+        routing_weights = routing_weights.to(hidden_states.dtype)
+        final = hidden_states.new_zeros(hidden_states.shape)
+        expert_mask = nn.functional.one_hot(selected, num_classes=self.num_experts).permute(2, 1, 0)
+        for expert_idx in range(self.num_experts):
+            idx, top_x = torch.where(expert_mask[expert_idx])
+            current = self.experts[expert_idx](hidden_states[top_x]) * routing_weights[top_x, idx, None]
+            final.index_add_(0, top_x, current.to(hidden_states.dtype))
+        return final.reshape(batch, seq, dim), router_logits
+
+
+@pytest.mark.parametrize("bits", [2, 4])
+def test_grouped_quant_moe_block_olmoe_no_shared(bits):
+    torch.manual_seed(14)
+    block = _OlmoeSparseMoe().bfloat16().eval()
+    grouped = GroupedQuantMoEBlock.from_qwen2_moe_block(block, bits).eval()
+    sequential = _quantize_experts_sequential(block, bits).eval()
+    x = torch.randn(2, 3, 64).bfloat16()
+    with torch.inference_mode():
+        ref, ref_logits = sequential(x)
+        actual, logits = grouped(x)
+    torch.testing.assert_close(logits, ref_logits, atol=0, rtol=0)
+    torch.testing.assert_close(actual, ref, atol=0, rtol=0)
+    assert grouped.shared_expert is None and grouped.shared_expert_gate is None
+    assert not hasattr(block, "shared_expert")
+
+
+def test_apply_moe_quantization_olmoe_grouped():
+    torch.manual_seed(15)
+    model = nn.Module()
+    model.self_attn = nn.Linear(64, 64)
+    model.mlp = _OlmoeSparseMoe()
+    model.lm_head = nn.Linear(64, 16)
+    model = model.bfloat16().eval()
+    stats = apply_moe_quantization(model, "selective_w4_bf16", grouped_moe=True)
+    assert isinstance(model.mlp, GroupedQuantMoEBlock) and model.mlp.bits == 4
+    assert model.mlp.shared_expert is None
+    assert isinstance(model.mlp.gate, nn.Linear) and model.mlp.gate.weight.dtype == torch.bfloat16
+    assert isinstance(model.self_attn, nn.Linear) and model.self_attn.weight.dtype == torch.bfloat16
+    assert stats["counts_by_role"]["shared_expert"] == 0
+    assert stats["replaced_by_role"]["routed_expert"] == 12
+    x = torch.randn(2, 3, 64).bfloat16()
+    with torch.inference_mode():
+        hidden, _ = model.mlp(model.self_attn(x))
+    assert hidden.shape == x.shape and hidden.isfinite().all()
 
 
 @pytest.mark.skipif(not (HAS_LOWBIT_TRITON and torch.cuda.is_available()), reason="requires CUDA and Triton")

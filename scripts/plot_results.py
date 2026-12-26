@@ -89,9 +89,9 @@ def _right_decode(ax_pre, ax_dec, decode: dict) -> None:
     arms = list(dict.fromkeys(row["arm"] for row in decode["results"]))
     batches = list(dict.fromkeys(row["batch"] for row in decode["results"]))
     lookup = {(row["arm"], row["batch"]): row for row in decode["results"]}
-    width = 0.19
+    width = 0.13
     xs = list(range(len(batches)))
-    palette = ["#8d99ae", "#4c4c4c", "#2a6f97", "#1b7f4e"]
+    palette = ["#8d99ae", "#4c4c4c", "#2a6f97", "#1b7f4e", "#c47b2b", "#b23a48"]
     for ax, key, title in (
         (ax_pre, "prefill_tok_per_sec", "Prefill (128-tok prompt)"),
         (ax_dec, "decode_tok_per_sec", "KV-cache decode (64 steps)"),

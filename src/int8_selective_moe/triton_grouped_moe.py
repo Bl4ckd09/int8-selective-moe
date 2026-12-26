@@ -156,8 +156,8 @@ class GroupedQuantMoEBlock(nn.Module):
             raise ValueError("grouped MoE supports 2-bit or 4-bit experts")
         block = cls()
         block.gate = moe_block.gate
-        block.shared_expert = moe_block.shared_expert
-        block.shared_expert_gate = moe_block.shared_expert_gate
+        block.shared_expert = getattr(moe_block, "shared_expert", None)
+        block.shared_expert_gate = getattr(moe_block, "shared_expert_gate", None)
         block.top_k = moe_block.top_k
         block.norm_topk_prob = bool(getattr(moe_block, "norm_topk_prob", False))
         block.bits, block.group_size = bits, group_size
@@ -234,7 +234,8 @@ class GroupedQuantMoEBlock(nn.Module):
             )
             routed = routed * flat_w[:, None]
         final = routed.view(n_tok, self.top_k, self.hidden_size).sum(1)
-        final = final + F.sigmoid(self.shared_expert_gate(hidden_states)) * self.shared_expert(hidden_states)
+        if self.shared_expert is not None:
+            final = final + F.sigmoid(self.shared_expert_gate(hidden_states)) * self.shared_expert(hidden_states)
         return final.reshape(shape), router_logits
 
 
@@ -324,8 +325,8 @@ class GroupedBF16MoEBlock(nn.Module):
     def from_qwen2_moe_block(cls, moe_block: nn.Module) -> "GroupedBF16MoEBlock":
         block = cls()
         block.gate = moe_block.gate
-        block.shared_expert = moe_block.shared_expert
-        block.shared_expert_gate = moe_block.shared_expert_gate
+        block.shared_expert = getattr(moe_block, "shared_expert", None)
+        block.shared_expert_gate = getattr(moe_block, "shared_expert_gate", None)
         block.top_k = moe_block.top_k
         block.norm_topk_prob = bool(getattr(moe_block, "norm_topk_prob", False))
         block.num_experts = len(moe_block.experts)
@@ -376,5 +377,6 @@ class GroupedBF16MoEBlock(nn.Module):
             )
             routed = routed * flat_w[:, None]
         final = routed.view(n_tok, self.top_k, self.hidden_size).sum(1)
-        final = final + F.sigmoid(self.shared_expert_gate(hidden_states)) * self.shared_expert(hidden_states)
+        if self.shared_expert is not None:
+            final = final + F.sigmoid(self.shared_expert_gate(hidden_states)) * self.shared_expert(hidden_states)
         return final.reshape(shape), router_logits

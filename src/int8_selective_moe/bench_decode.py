@@ -6,12 +6,17 @@ import json
 from pathlib import Path
 
 MODEL_ID = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
-ARMS = ("bf16_seq", "bf16_grouped", "selective_w4_int8", "selective_w2_int8")
+ARMS = (
+    "bf16_seq", "bf16_grouped", "selective_w4_int8", "selective_w2_int8",
+    "selective_w4_bf16", "selective_w2_bf16",
+)
 ARM_SCHEME = {
     "bf16_seq": ("bf16", False),
     "bf16_grouped": ("bf16", True),
     "selective_w4_int8": ("selective_w4_int8", True),
     "selective_w2_int8": ("selective_w2_int8", True),
+    "selective_w4_bf16": ("selective_w4_bf16", True),
+    "selective_w2_bf16": ("selective_w2_bf16", True),
 }
 
 

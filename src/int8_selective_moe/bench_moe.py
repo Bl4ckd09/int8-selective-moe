@@ -60,12 +60,15 @@ def _generate_probes(model, tokenizer):
     )
     probes = {}
     for name, prompt in PROBES.items():
-        inputs = tokenizer.apply_chat_template(
-            [{"role": "user", "content": prompt}],
-            add_generation_prompt=True,
-            return_dict=True,
-            return_tensors="pt",
-        ).to("cuda")
+        if getattr(tokenizer, "chat_template", None):
+            inputs = tokenizer.apply_chat_template(
+                [{"role": "user", "content": prompt}],
+                add_generation_prompt=True,
+                return_dict=True,
+                return_tensors="pt",
+            ).to("cuda")
+        else:
+            inputs = tokenizer(prompt, return_tensors="pt").to("cuda")
         output = model.generate(**inputs, generation_config=config)
         completion = tokenizer.decode(output[0, inputs.input_ids.size(1):], skip_special_tokens=True)
         probes[name] = {"prompt": prompt, "completion": completion}
@@ -78,6 +81,7 @@ def main():
     parser.add_argument("--schemes", nargs="+", metavar="SCHEME", help="schemes to evaluate (default: all presets)")
     parser.add_argument("--smoke", action="store_true", help="evaluate 4 chunks instead of 32")
     parser.add_argument("--grouped", action="store_true", help="fuse routed experts into one grouped W2/W4 kernel")
+    parser.add_argument("--model", default=MODEL_ID, help="Hugging Face MoE model id")
     args = parser.parse_args()
 
     import torch
@@ -95,7 +99,7 @@ def main():
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     # Hugging Face uses the configured cache (HF_HOME and related variables).
-    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+    tokenizer = AutoTokenizer.from_pretrained(args.model)
     data = load_dataset(DATASET_ID, DATASET_CONFIG, split="test")
     chunk_count = 4 if args.smoke else 32
     token_count = chunk_count * CHUNK_SIZE
@@ -114,7 +118,7 @@ def main():
     device = torch.cuda.current_device()
     for i, scheme in enumerate(schemes):
         model = AutoModelForCausalLM.from_pretrained(
-            MODEL_ID,
+            args.model,
             torch_dtype=torch.bfloat16,
             device_map={"": device},
             local_files_only=i > 0,
@@ -131,7 +135,7 @@ def main():
             torch.cuda.empty_cache()
 
     report = {
-        "model": MODEL_ID,
+        "model": args.model,
         "device": torch.cuda.get_device_name(device),
         "dataset": DATASET_ID,
         "dataset_config": DATASET_CONFIG,

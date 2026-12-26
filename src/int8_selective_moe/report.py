@@ -48,6 +48,7 @@ def render_report(directory: Path) -> str:
         ("Track A — Dynamic INT8", "int8_bench_*.json", TRACK_A),
         ("Track B — Selective MoE", "moe_selective_*.json", TRACK_B),
         ("Track B — Grouped MoE", "moe_grouped_*.json", TRACK_B),
+        ("Track B — OLMoE", "moe_olmoe_*.json", TRACK_B),
         ("Track C — Fused W4A16/W2A16", "lowbit_bench_*.json", TRACK_C),
         ("Track D — KV-cache decode", "moe_decode_*.json", TRACK_D),
     ):
@@ -55,6 +56,18 @@ def render_report(directory: Path) -> str:
             payload = json.loads(path.read_text(encoding="utf-8"))
             sections.append("\n".join([
                 f"## {title} (`{path.name}`)", "", *_table(columns, payload["results"]),
+            ]))
+    seen = {path.name for pattern in (
+        "moe_selective_*.json", "moe_grouped_*.json", "moe_olmoe_*.json", "moe_decode_*.json",
+    ) for path in directory.glob(pattern)}
+    for path in sorted(directory.glob("moe_*.json")):
+        if path.name in seen:
+            continue
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        rows = payload.get("results") or []
+        if rows and "scheme" in rows[0] and "perplexity" in rows[0]:
+            sections.append("\n".join([
+                f"## Track B — Selective MoE (`{path.name}`)", "", *_table(TRACK_B, rows),
             ]))
     return "\n\n".join(sections)
 

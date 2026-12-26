@@ -27,7 +27,12 @@ from int8_selective_moe.triton_int8_kernel import (
     quantize_activations_per_row_triton,
     triton_int8_matmul,
 )
-from int8_selective_moe.triton_grouped_moe import GroupedQuantMoEBlock, build_moe_tile_map, moe_block_m
+from int8_selective_moe.triton_grouped_moe import (
+    GroupedBF16MoEBlock,
+    GroupedQuantMoEBlock,
+    build_moe_tile_map,
+    moe_block_m,
+)
 from int8_selective_moe.triton_lowbit_kernel import HAS_TRITON as HAS_LOWBIT_TRITON
 from int8_selective_moe.triton_lowbit_kernel import pack_int32_k, unpack_int32_k
 
@@ -306,6 +311,16 @@ def test_report_cli(tmp_path):
     assert "| 1 | 1408 | 2048 | 2 | triton_fused_w2 | 0.050 | 1.500 | 3.000 | 0.00000 | 22.50 |" in result.stdout
 
 
+def test_report_decode_cli(tmp_path):
+    row = dict(arm="selective_w4_int8", batch=8, prefill_tok_per_sec=12000.4,
+               decode_tok_per_sec=210.25, ms_per_step=38.05, peak_vram_gb=10.318)
+    (tmp_path / "moe_decode_example.json").write_text(json.dumps({"results": [row]}))
+    result = subprocess.run([sys.executable, "-m", "int8_selective_moe.report", str(tmp_path)],
+                            capture_output=True, text=True, check=True)
+    assert "Track D — KV-cache decode" in result.stdout
+    assert "| selective_w4_int8 | 8 | 12000.4 | 210.2 | 38.050 | 10.318 |" in result.stdout
+
+
 def _assert_tile_map(flat_ids, num_experts, block_m):
     tile_expert_ids, tile_token_ids, num_tiles = build_moe_tile_map(flat_ids, num_experts, block_m)
     m_total = flat_ids.numel()
@@ -480,6 +495,55 @@ def test_apply_moe_quantization_grouped(scheme):
     assert stats["packed_weight_gb"] == packed / 1e9
     assert stats["bf16_weight_gb"] == 2 * weights / 1e9
     assert stats["effective_bits"] == 8 * packed / weights
+    x = torch.randn(3, 64).bfloat16()
+    with torch.inference_mode():
+        y = model(x)
+    assert y.shape == (3, 16) and y.dtype == torch.bfloat16 and y.isfinite().all()
+
+
+def test_grouped_bf16_moe_block_cpu_parity():
+    torch.manual_seed(11)
+    block = _QwenSparseMoe().bfloat16().eval()
+    grouped = GroupedBF16MoEBlock.from_qwen2_moe_block(block).eval()
+    x = torch.randn(2, 3, 64).bfloat16()
+    with torch.inference_mode():
+        ref, ref_logits = block(x)
+        actual, logits = grouped(x)
+    torch.testing.assert_close(logits, ref_logits, atol=0, rtol=0)
+    torch.testing.assert_close(actual, ref, atol=0, rtol=0)
+    packed = 0
+    for expert in block.experts:
+        packed += 2 * (
+            expert.gate_proj.weight.numel() + expert.up_proj.weight.numel() + expert.down_proj.weight.numel()
+        )
+    assert grouped.weight_bytes() == packed
+    assert grouped.gate is block.gate
+    assert grouped.shared_expert is block.shared_expert
+    assert grouped.shared_expert_gate is block.shared_expert_gate
+    assert grouped.gate_up_w.shape == (4, 64, 64) and grouped.down_w.shape == (4, 32, 64)
+
+
+@pytest.mark.skipif(not (HAS_LOWBIT_TRITON and torch.cuda.is_available()), reason="requires CUDA and Triton")
+def test_grouped_bf16_moe_block_cuda_parity():
+    torch.manual_seed(12)
+    block = _QwenSparseMoe().bfloat16().cuda().eval()
+    grouped = GroupedBF16MoEBlock.from_qwen2_moe_block(block).eval()
+    x = torch.randn(2, 8, 64, device="cuda", dtype=torch.bfloat16)
+    with torch.inference_mode():
+        ref, _ = block(x)
+        actual, _ = grouped(x)
+    torch.testing.assert_close(actual, ref, atol=0.02, rtol=0.02)
+
+
+def test_apply_moe_quantization_grouped_bf16():
+    torch.manual_seed(13)
+    model = _GroupedTinyMoE().bfloat16().eval()
+    stats = apply_moe_quantization(model, "bf16", grouped_moe=True)
+    assert isinstance(model.mlp, GroupedBF16MoEBlock)
+    assert isinstance(model.mlp.gate, nn.Linear) and model.mlp.gate.weight.dtype == torch.bfloat16
+    assert isinstance(model.self_attn, nn.Linear)
+    assert stats["effective_bits"] == 16.0
+    assert stats["replaced_by_role"]["routed_expert"] == 0
     x = torch.randn(3, 64).bfloat16()
     with torch.inference_mode():
         y = model(x)

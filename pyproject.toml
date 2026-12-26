@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "matplotlib>=3.9"]
 modal = [
     "modal>=0.73",
     # cbor2 6 lacks an Intel macOS wheel and requires Rust to build.

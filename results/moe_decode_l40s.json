@@ -1,0 +1,322 @@
+{
+  "model": "Qwen/Qwen1.5-MoE-A2.7B-Chat",
+  "device": "NVIDIA L40S",
+  "smoke": false,
+  "prompt_len": 128,
+  "decode_steps": 64,
+  "batches": [
+    1,
+    8,
+    32
+  ],
+  "arms": [
+    "bf16_seq",
+    "bf16_grouped",
+    "selective_w4_int8",
+    "selective_w2_int8"
+  ],
+  "throughput_scope": "CUDA-event-timed prefill of prompt_len tokens and greedy decode of decode_steps tokens with use_cache=True, excluding warmup.",
+  "peak_vram_scope": "Peak CUDA allocated GB during timed prefill and decode, excluding load, quantization, and warmup.",
+  "results": [
+    {
+      "arm": "bf16_seq",
+      "batch": 1,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 27.386413056,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 771.2621413495631,
+      "decode_tok_per_sec": 8.872454606616854,
+      "ms_per_step": 112.70838165283203,
+      "peak_vram_gb": 28.731590656
+    },
+    {
+      "arm": "bf16_seq",
+      "batch": 8,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 27.386413056,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 5499.914643748083,
+      "decode_tok_per_sec": 60.61664832787062,
+      "ms_per_step": 131.97694396972656,
+      "peak_vram_gb": 29.36441344
+    },
+    {
+      "arm": "bf16_seq",
+      "batch": 32,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 27.386413056,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 15328.018875412343,
+      "decode_tok_per_sec": 204.96044559882031,
+      "ms_per_step": 156.127685546875,
+      "peak_vram_gb": 31.538398208
+    },
+    {
+      "arm": "bf16_grouped",
+      "batch": 1,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 27.386413056,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 2486.7209226405857,
+      "decode_tok_per_sec": 43.42488106337817,
+      "ms_per_step": 23.02827262878418,
+      "peak_vram_gb": 28.730640384
+    },
+    {
+      "arm": "bf16_grouped",
+      "batch": 8,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 27.386413056,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 13406.442532963556,
+      "decode_tok_per_sec": 255.58674630759066,
+      "ms_per_step": 31.30052757263184,
+      "peak_vram_gb": 29.36441344
+    },
+    {
+      "arm": "bf16_grouped",
+      "batch": 32,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 27.386413056,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 24546.954618182044,
+      "decode_tok_per_sec": 670.4680011806671,
+      "ms_per_step": 47.72785568237305,
+      "peak_vram_gb": 31.538398208
+    },
+    {
+      "arm": "selective_w4_int8",
+      "batch": 1,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 4.818912448086608,
+      "packed_weight_gb": 8.248295424,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 3414.740857946411,
+      "decode_tok_per_sec": 28.3538021139452,
+      "ms_per_step": 35.268638610839844,
+      "peak_vram_gb": 9.634695168
+    },
+    {
+      "arm": "selective_w4_int8",
+      "batch": 8,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 4.818912448086608,
+      "packed_weight_gb": 8.248295424,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 20831.59676845588,
+      "decode_tok_per_sec": 227.60937074857435,
+      "ms_per_step": 35.1479377746582,
+      "peak_vram_gb": 10.268959744
+    },
+    {
+      "arm": "selective_w4_int8",
+      "batch": 32,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 4.818912448086608,
+      "packed_weight_gb": 8.248295424,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 27374.76105061551,
+      "decode_tok_per_sec": 918.3407088292585,
+      "ms_per_step": 34.845455169677734,
+      "peak_vram_gb": 12.441928704
+    },
+    {
+      "arm": "selective_w2_int8",
+      "batch": 1,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 2.999457982906719,
+      "packed_weight_gb": 5.134024704,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 3622.2435318028215,
+      "decode_tok_per_sec": 28.090505898926946,
+      "ms_per_step": 35.59921646118164,
+      "peak_vram_gb": 6.504597504
+    },
+    {
+      "arm": "selective_w2_int8",
+      "batch": 8,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 2.999457982906719,
+      "packed_weight_gb": 5.134024704,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 21964.506151499565,
+      "decode_tok_per_sec": 225.37221333002054,
+      "ms_per_step": 35.49683380126953,
+      "peak_vram_gb": 7.138468864
+    },
+    {
+      "arm": "selective_w2_int8",
+      "batch": 32,
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 2.999457982906719,
+      "packed_weight_gb": 5.134024704,
+      "bf16_weight_gb": 27.386413056,
+      "prefill_tok_per_sec": 28447.277963562618,
+      "decode_tok_per_sec": 890.4715516127693,
+      "ms_per_step": 35.93601608276367,
+      "peak_vram_gb": 9.311306752
+    }
+  ]
+}

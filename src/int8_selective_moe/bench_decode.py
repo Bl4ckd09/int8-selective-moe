@@ -1,0 +1,133 @@
+"""CUDA KV-cache prefill and autoregressive decode throughput for Qwen MoE."""
+
+import argparse
+import gc
+import json
+from pathlib import Path
+
+MODEL_ID = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
+ARMS = ("bf16_seq", "bf16_grouped", "selective_w4_int8", "selective_w2_int8")
+ARM_SCHEME = {
+    "bf16_seq": ("bf16", False),
+    "bf16_grouped": ("bf16", True),
+    "selective_w4_int8": ("selective_w4_int8", True),
+    "selective_w2_int8": ("selective_w2_int8", True),
+}
+
+
+def _decode_step(model, next_tok, past_key_values):
+    out = model(input_ids=next_tok, past_key_values=past_key_values, use_cache=True)
+    return out.logits[:, -1:].argmax(-1), out.past_key_values
+
+
+def _measure(model, input_ids, decode_steps):
+    import torch
+
+    def prefill():
+        out = model(input_ids=input_ids, use_cache=True)
+        return out.logits[:, -1:].argmax(-1), out.past_key_values
+
+    next_tok, past = prefill()
+    for _ in range(4):
+        next_tok, past = _decode_step(model, next_tok, past)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+    start.record()
+    next_tok, past = prefill()
+    end.record()
+    torch.cuda.synchronize()
+    prefill_s = start.elapsed_time(end) / 1000
+
+    start = torch.cuda.Event(enable_timing=True)
+    end = torch.cuda.Event(enable_timing=True)
+    start.record()
+    for _ in range(decode_steps):
+        next_tok, past = _decode_step(model, next_tok, past)
+    end.record()
+    torch.cuda.synchronize()
+    decode_s = start.elapsed_time(end) / 1000
+
+    batch, prompt_len = input_ids.shape
+    return {
+        "prefill_tok_per_sec": batch * prompt_len / prefill_s,
+        "decode_tok_per_sec": batch * decode_steps / decode_s,
+        "ms_per_step": decode_s * 1000 / decode_steps,
+        "peak_vram_gb": torch.cuda.max_memory_allocated() / 1e9,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, required=True, help="JSON output path")
+    parser.add_argument("--arms", nargs="+", metavar="ARM", help="arms to evaluate (default: all)")
+    parser.add_argument("--batches", nargs="+", type=int, default=[1, 8, 32], metavar="B")
+    parser.add_argument("--prompt-len", type=int, default=128)
+    parser.add_argument("--decode-steps", type=int, default=64)
+    parser.add_argument("--smoke", action="store_true", help="batches 1 and 8, 8 decode steps")
+    args = parser.parse_args()
+
+    import torch
+
+    from .selective_moe import apply_moe_quantization
+
+    arms = args.arms or list(ARMS)
+    for arm in arms:
+        if arm not in ARM_SCHEME:
+            parser.error(f"unknown arm {arm!r}; choose from {', '.join(ARMS)}")
+    if args.prompt_len <= 0 or args.decode_steps <= 0 or any(b <= 0 for b in args.batches):
+        parser.error("prompt length, decode steps, and batch sizes must be positive")
+    if not torch.cuda.is_available():
+        parser.error("decode benchmark requires a CUDA GPU")
+
+    from transformers import AutoModelForCausalLM
+
+    batches = [1, 8] if args.smoke else args.batches
+    decode_steps = 8 if args.smoke else args.decode_steps
+    prompt_len = args.prompt_len
+    results = []
+    device = torch.cuda.current_device()
+    for i, arm in enumerate(arms):
+        model = AutoModelForCausalLM.from_pretrained(
+            MODEL_ID,
+            torch_dtype=torch.bfloat16,
+            device_map={"": device},
+            local_files_only=i > 0,
+        ).eval()
+        try:
+            scheme, grouped = ARM_SCHEME[arm]
+            with torch.inference_mode():
+                stats = apply_moe_quantization(model, scheme, grouped_moe=grouped)
+                vocab = model.config.vocab_size
+                for batch in batches:
+                    generator = torch.Generator(device="cuda").manual_seed(0)
+                    input_ids = torch.randint(
+                        0, vocab, (batch, prompt_len), generator=generator, device="cuda",
+                    )
+                    metrics = _measure(model, input_ids, decode_steps)
+                    results.append({"arm": arm, "batch": batch, **stats, **metrics})
+        finally:
+            del model
+            gc.collect()
+            torch.cuda.empty_cache()
+
+    report = {
+        "model": MODEL_ID,
+        "device": torch.cuda.get_device_name(device),
+        "smoke": args.smoke,
+        "prompt_len": prompt_len,
+        "decode_steps": decode_steps,
+        "batches": batches,
+        "arms": arms,
+        "throughput_scope": "CUDA-event-timed prefill of prompt_len tokens and greedy decode of decode_steps tokens with use_cache=True, excluding warmup.",
+        "peak_vram_scope": "Peak CUDA allocated GB during timed prefill and decode, excluding load, quantization, and warmup.",
+        "results": results,
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

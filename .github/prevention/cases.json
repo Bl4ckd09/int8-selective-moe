@@ -1,0 +1,18 @@
+[
+  {
+    "probe": "int8.py",
+    "files": [
+      "src/int8_selective_moe/int8_linear.py"
+    ],
+    "expected": {
+      "biased_dot": true,
+      "preserves_fp16": true
+    },
+    "advisory": [
+      "preserves_fp16"
+    ],
+    "debt": {},
+    "control": "biased_dot",
+    "rejected": false
+  }
+]

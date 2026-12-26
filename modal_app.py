@@ -1,0 +1,51 @@
+"""Run either benchmark on Modal L40S and download its result JSON."""
+
+from pathlib import Path
+import subprocess
+import sys
+
+import modal
+
+
+app = modal.App("int8-selective-moe")
+cache = modal.Volume.from_name("int8-selective-moe-hf-cache", create_if_missing=True)
+image = (
+    modal.Image.debian_slim(python_version="3.11")
+    .pip_install(
+        "torch==2.5.1", "triton==3.1.0", "transformers==4.51.3",
+        "datasets==3.6.0", "accelerate==1.6.0",
+    )
+    .env({"HF_HOME": "/hf-cache", "PYTHONPATH": "/root/src"})
+    .add_local_dir(Path(__file__).resolve().parent / "src", remote_path="/root/src")
+)
+RESULTS = {"int8": "int8_bench_l40s.json", "moe": "moe_selective_l40s.json"}
+
+
+@app.function(image=image, gpu="L40S", timeout=3600, volumes={"/hf-cache": cache})
+def benchmark(mode: str, schemes: list[str], smoke: bool) -> str:
+    path = Path("/tmp") / RESULTS[mode]
+    cmd = [sys.executable, "-m", f"int8_selective_moe.bench_{mode}", "--output", str(path)]
+    if schemes:
+        cmd.extend(["--schemes", *schemes])
+    if smoke:
+        cmd.append("--smoke")
+    try:
+        subprocess.run(cmd, check=True)
+    finally:
+        if mode == "moe":
+            cache.commit()
+    return path.read_text(encoding="utf-8")
+
+
+@app.local_entrypoint()
+def main(mode: str = "int8", schemes: str = "", smoke: bool = False):
+    if mode not in RESULTS:
+        raise SystemExit("--mode must be int8 or moe")
+    if mode == "int8" and (schemes or smoke):
+        raise SystemExit("--schemes and --smoke require --mode moe")
+    selected = schemes.replace(",", " ").split()
+    payload = benchmark.remote(mode, selected, smoke)
+    path = Path("results") / RESULTS[mode]
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(payload, encoding="utf-8")
+    print(path)

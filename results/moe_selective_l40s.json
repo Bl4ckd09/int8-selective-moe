@@ -1,0 +1,275 @@
+{
+  "model": "Qwen/Qwen1.5-MoE-A2.7B-Chat",
+  "device": "NVIDIA L40S",
+  "dataset": "wikitext",
+  "dataset_config": "wikitext-2-raw-v1",
+  "dataset_split": "test",
+  "smoke": false,
+  "chunk_count": 32,
+  "chunk_size": 512,
+  "input_tokens": 16384,
+  "scored_tokens": 16352,
+  "throughput_scope": "Input tokens per CUDA-event-timed forward second, excluding warmup, loss, and probes.",
+  "peak_vram_scope": "Peak CUDA allocated GB during evaluation, including resident model, inputs, forwards, and loss; excluding load, quantization, warmup, and probes.",
+  "results": [
+    {
+      "scheme": "bf16",
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 0,
+        "shared_expert": 0,
+        "router": 0,
+        "attention": 0,
+        "other": 0
+      },
+      "effective_bits": 16.0,
+      "packed_weight_gb": 27.386413056,
+      "bf16_weight_gb": 27.386413056,
+      "perplexity": 9.621695765531456,
+      "tokens_per_second": 2739.3451958679384,
+      "peak_vram_gb": 29.416930304,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "To calculate \\( 17 \\times 24 \\), you can simply multiply the numbers together:\n\n\\( 17 \\times 24 = 408 \\)\n\nSo, \\( 17 \\times 24 = 408 \\)."
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "You can use the built-in `max()` function in Python to find the largest element in a non-empty list. Here's a simple function that uses this approach:\n\n```python\ndef find_largest_element(lst):\n    return max(lst)\n```\n\nHere's an example of how to use this function:\n\n```python\n"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "Tokyo"
+        }
+      }
+    },
+    {
+      "scheme": "uniform_w8a8",
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 8.01757769734268,
+      "packed_weight_gb": 13.723293408,
+      "bf16_weight_gb": 27.386413056,
+      "perplexity": 12.014962609164115,
+      "tokens_per_second": 1124.6837773639297,
+      "peak_vram_gb": 15.75998976,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "The calculation is straightforward:\n\n17 times 24 is:\n\n17 * 24\n\nNow, let's perform the multiplication:\n\n17 * 24 = 408\n\nSo, the result is 408."
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "Here is a Python function that takes a list as an input and returns the largest element in that list:\n```python\ndef find_largest_element(lst):\n    return max(lst)\n```\n\nThis function uses the built-in `max` function, which is a commonly used method for finding the largest element in a list."
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "The capital of Japan is Tokyo."
+        }
+      }
+    },
+    {
+      "scheme": "uniform_w4",
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 4.5,
+      "packed_weight_gb": 7.702428672,
+      "bf16_weight_gb": 27.386413056,
+      "perplexity": 10.235022498418317,
+      "tokens_per_second": 810.161482669141,
+      "peak_vram_gb": 9.762601984,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "To calculate \\( 17 \\times 24 \\), you can simply multiply 17 by 24:\n\n\\( 17 \\times 24 = 408 \\)\n\nSo, \\( 17 \\times 24 \\) equals 408."
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "Here's a Python function that takes a list as input and returns the largest element:\n\n```python\ndef find_largest_element(lst):\n    return max(lst)\n```\n\nThis function uses the built-in `max()` function to find the largest element in the list. The `max()` function takes an iterable (such as"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "Tokyo is the capital of Japan."
+        }
+      }
+    },
+    {
+      "scheme": "uniform_w2",
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 2.5,
+      "packed_weight_gb": 4.27912704,
+      "bf16_weight_gb": 27.386413056,
+      "perplexity": 1661.5300414874132,
+      "tokens_per_second": 811.5714144580496,
+      "peak_vram_gb": 6.316100608,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": " 2, 1, 2, 2, 2, 2, 2, 2, \u7ffb\u8eab, 2, 2, 2, \u7ffb\u8eab, 2, 2, 2, iced, 2, 2, 2, \u7ffb\u8eab, "
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": " # 6 (\u81f3\u4e0a,\u81f3\u4e0a,\u81f3\u4e0a, \n # 6 (\u81f3\u4e0a,\u81f3\u4e0a, \n # 6 (\u81f3\u4e0a,\u81f3\u4e0a, \n # 6 (\u81f3\u4e0a,\u81f3\u4e0a, \n # 1 (\u81f3\u4e0a,\u81f3\u4e0a, \n # 1\u81f3\u4e0a,\u81f3\u4e0a, \n # 1\u81f3\u4e0a,\u81f3\u4e0a, \n #"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": " #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  # "
+        }
+      }
+    },
+    {
+      "scheme": "selective_w4_int8",
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 4.818912448086608,
+      "packed_weight_gb": 8.248295424,
+      "bf16_weight_gb": 27.386413056,
+      "perplexity": 9.990098722837505,
+      "tokens_per_second": 882.0386393811743,
+      "peak_vram_gb": 10.30882816,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "To calculate \\( 17 \\times 24 \\), you can simply multiply 17 by 24:\n\n\\( 17 \\times 24 = 408 \\)\n\nSo, \\( 17 \\times 24 = 408 \\)."
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "You can use the built-in `max()` function in Python to find the largest element in a list. Here's a simple function that uses `max()` to find the largest element in a list:\n\n```python\ndef find_largest_element(lst):\n    return max(lst)\n```\n\nHere's an example usage of the"
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "Tokyo."
+        }
+      }
+    },
+    {
+      "scheme": "selective_w2_int8",
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 0,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 2.999457982906719,
+      "packed_weight_gb": 5.134024704,
+      "bf16_weight_gb": 27.386413056,
+      "perplexity": 15.977974974784237,
+      "tokens_per_second": 857.7935419093659,
+      "peak_vram_gb": 7.19062528,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": "17 times 24 is 408."
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": "Sure, I can write a Python function that returns the largest element of a non-empty list. Here is one possible solution:\n\n```python\ndef largestElement(list):\n    return largestElement(list)\n    return largestElement(list)\n    return largestElement(list)\n    return largestElement(list)\n    return largestElement(list)\n   "
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": "The capital of Japan is Tokyo."
+        }
+      }
+    },
+    {
+      "scheme": "selective_w2_quant_router_shared",
+      "counts_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 1
+      },
+      "replaced_by_role": {
+        "routed_expert": 4320,
+        "shared_expert": 72,
+        "router": 48,
+        "attention": 96,
+        "other": 0
+      },
+      "effective_bits": 2.6621887439920457,
+      "packed_weight_gb": 4.556737536,
+      "bf16_weight_gb": 27.386413056,
+      "perplexity": 3331.638808129917,
+      "tokens_per_second": 861.6449571784514,
+      "peak_vram_gb": 6.602230784,
+      "probes": {
+        "math": {
+          "prompt": "What is 17 times 24? Show your calculation and give the result.",
+          "completion": ""
+        },
+        "code": {
+          "prompt": "Write a Python function that returns the largest element of a non-empty list.",
+          "completion": ""
+        },
+        "factual": {
+          "prompt": "What is the capital of Japan? Answer in one sentence.",
+          "completion": ""
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+"""Render benchmark result files as Markdown tables."""
+
+import argparse
+import json
+from pathlib import Path
+
+
+TRACK_A = (
+    ("M", "m", "d"), ("N", "n", "d"), ("K", "k", "d"),
+    ("Method", "method", "s"), ("Latency (ms)", "latency_ms", ".3f"),
+    ("Speedup", "speedup", ".3f"), ("TFLOPS", "tflops", ".2f"),
+    ("Max abs error", "max_abs_err", ".5f"), ("Relative L2", "rel_l2_err", ".5f"),
+    ("Cosine", "cosine_sim", ".6f"),
+)
+TRACK_B = (
+    ("Scheme", "scheme", "s"), ("Perplexity", "perplexity", ".2f"),
+    ("Tokens/s", "tokens_per_second", ".1f"), ("Peak VRAM (GB)", "peak_vram_gb", ".3f"),
+    ("Effective bits/weight", "effective_bits", ".3f"),
+    ("Packed weights (GB)", "packed_weight_gb", ".3f"),
+    ("BF16 weights (GB)", "bf16_weight_gb", ".3f"),
+)
+
+
+def _table(columns, rows):
+    yield "| " + " | ".join(label for label, _, _ in columns) + " |"
+    yield "| " + " | ".join("---" if spec == "s" else "---:" for _, _, spec in columns) + " |"
+    for row in rows:
+        yield "| " + " | ".join(format(row[key], spec) for _, key, spec in columns) + " |"
+
+
+def render_report(directory: Path) -> str:
+    sections = []
+    for title, pattern, columns in (
+        ("Track A — Dynamic INT8", "int8_bench_*.json", TRACK_A),
+        ("Track B — Selective MoE", "moe_selective_*.json", TRACK_B),
+    ):
+        for path in sorted(directory.glob(pattern)):
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            sections.append("\n".join([
+                f"## {title} (`{path.name}`)", "", *_table(columns, payload["results"]),
+            ]))
+    return "\n\n".join(sections)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    report = render_report(args.directory)
+    if not report:
+        parser.error(f"no matching benchmark JSON files in {args.directory}")
+    print(report)
+
+
+if __name__ == "__main__":
+    main()

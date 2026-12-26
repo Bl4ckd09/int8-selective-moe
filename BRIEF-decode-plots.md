@@ -1,6 +1,6 @@
 # Sprint Contract: Grouped-BF16 Baseline, KV-Cache Decode Benchmark & Plots
 
-Extend `/Users/sunhwang/int8-selective-moe` with:
+Extend this repo with:
 1. A **Grouped-BF16 Triton MoE baseline** (`GroupedBF16MoEBlock`) so our 5x grouped W4/W2 speedup is isolated against both stock HF sequential BF16 AND grouped BF16 Triton (separating launch-overhead reduction from memory-bandwidth quantization speedup).
 2. A **true autoregressive decode benchmark with KV cache** (`bench_decode.py`, Modal `--mode decode`, saving `results/moe_decode_l40s.json`) measuring prefill (512-tok chunk) and autoregressive decode (`use_cache=True`, 128-token prompt -> 64 generated tokens at `batch=1, 8, 32`) across 4 arms on `Qwen/Qwen1.5-MoE-A2.7B-Chat`:
    - `bf16_seq` (stock HF 60-expert sequential loop)

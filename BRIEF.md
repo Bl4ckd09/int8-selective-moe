@@ -1,6 +1,6 @@
 # Sprint Contract: int8-selective-moe
 
-Build a clean, reproducible GPU benchmark repo in `/Users/sunhwang/int8-selective-moe` with two tracks:
+Build a clean, reproducible GPU benchmark repo in this directory with two tracks:
 - **Track A**: Fused Dynamic INT8 Triton linear kernel (ahead-of-time per-channel INT8 weights + runtime per-row INT8 activations + Triton W8A8 matmul returning BF16).
 - **Track B**: Selective-bit MoE quantization benchmark on `Qwen/Qwen1.5-MoE-A2.7B-Chat` (quantizing routed experts to 2-bit/4-bit while keeping shared experts, attention, and router at INT8/BF16, compared against uniform quantization and ablations).
 

@@ -1,6 +1,6 @@
 # Sprint Contract: Decode-Fast Selective BF16 Preset & Cross-Model OLMoE Validation
 
-Extend `/Users/sunhwang/int8-selective-moe` with two additions:
+Extend this repo with two additions:
 
 ## 1. Decode-fast selective BF16 presets (`selective_w4_bf16` & `selective_w2_bf16`)
 

@@ -26,6 +26,13 @@ TRACK_C = (
     ("Speedup vs PyTorch dequant", "speedup_vs_pytorch_dequant", ".3f"),
     ("Max abs error", "max_abs_err", ".5f"), ("Effective GB/s", "effective_gb_s", ".2f"),
 )
+TRACK_D = (
+    ("Arm", "arm", "s"), ("Batch", "batch", "d"),
+    ("Prefill tok/s", "prefill_tok_per_sec", ".1f"),
+    ("Decode tok/s", "decode_tok_per_sec", ".1f"),
+    ("ms/step", "ms_per_step", ".3f"),
+    ("Peak VRAM (GB)", "peak_vram_gb", ".3f"),
+)
 
 
 def _table(columns, rows):
@@ -42,6 +49,7 @@ def render_report(directory: Path) -> str:
         ("Track B — Selective MoE", "moe_selective_*.json", TRACK_B),
         ("Track B — Grouped MoE", "moe_grouped_*.json", TRACK_B),
         ("Track C — Fused W4A16/W2A16", "lowbit_bench_*.json", TRACK_C),
+        ("Track D — KV-cache decode", "moe_decode_*.json", TRACK_D),
     ):
         for path in sorted(directory.glob(pattern)):
             payload = json.loads(path.read_text(encoding="utf-8"))

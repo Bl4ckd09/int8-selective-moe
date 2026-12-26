@@ -62,6 +62,21 @@ Compares `triton_fused_w4` and `triton_fused_w2` (K-packed int32 weights dequant
 | `(512, 4096, 4096)` | 4 / 2 | 0.642 / 0.608 | **0.112 / 0.097** | **5.75x / 6.25x** | 0.070 |
 | `(2048, 4096, 4096)` | 4 / 2 | 0.891 / 0.822 | **0.402 / 0.374** | **2.21x / 2.20x** | 0.263 |
 
+## Track D: Grouped-BF16 Baseline & KV-Cache Autoregressive Decode (`results/moe_decode_l40s.json`)
+
+Isolates launch-overhead reduction (`bf16_seq` vs `bf16_grouped`, both BF16) from memory-bandwidth quantization gains (`selective_w4_int8` and `selective_w2_int8` vs `bf16_grouped`) on `Qwen/Qwen1.5-MoE-A2.7B-Chat` (`128`-token prompt -> `64` greedy decode steps with `use_cache=True`, Modal L40S).
+
+| Arm | Batch | Prefill tok/s | Decode tok/s | ms/step | Peak VRAM (GB) | Decode vs `bf16_grouped` | Decode vs `bf16_seq` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `bf16_seq` | 1 / 8 / 32 | 771 / 5500 / 15328 | 8.9 / 60.6 / 205.0 | 112.7 / 132.0 / 156.1 | 28.73 / 29.36 / 31.54 | 0.21x / 0.24x / 0.31x | 1.00x |
+| `bf16_grouped` | 1 / 8 / 32 | 2487 / 13406 / 24547 | 43.4 / 255.6 / 670.5 | 23.0 / 31.3 / 47.7 | 28.73 / 29.36 / 31.54 | 1.00x | 4.88x / 4.22x / 3.27x |
+| `selective_w4_int8` | 1 / 8 / 32 | **3415 / 20832 / 27375** | 28.4 / 227.6 / **918.3** | 35.3 / 35.1 / **34.8** | 9.64 / 10.27 / **12.44** | 0.65x / 0.89x / **1.37x** | 3.19x / 3.76x / **4.48x** |
+| `selective_w2_int8` | 1 / 8 / 32 | **3622 / 21965 / 28447** | 28.1 / 225.4 / **890.5** | 35.6 / 35.5 / **35.9** | 6.51 / 7.14 / **9.31** | 0.65x / 0.88x / **1.33x** | 3.16x / 3.72x / **4.34x** |
+
+Key findings:
+1. Grouping the 60 experts in BF16 alone (`bf16_grouped`) yields 3.27x-4.88x decode speedup over stock HF sequential BF16.
+2. Against `bf16_grouped`, selective W4/W2 beats BF16 on prefill at every batch size (**1.12x-1.64x**) and crosses over on decode by `batch=32` (**918.3 tok/s** W4 = **1.37x** faster at 2.54x less VRAM; **890.5 tok/s** W2 = **1.33x** faster at 3.39x less VRAM), where active expert weight reads saturate HBM bandwidth. At `batch=1`, `bf16_grouped` stays faster (`43.4` vs `28.4 tok/s`) because dynamic INT8 activation quantization on attention and shared experts adds per-step launch overhead.
+
 ## Reproduce
 
 ```bash
@@ -70,5 +85,7 @@ PYTHONPATH=src modal-pick run modal_app.py --mode int8
 PYTHONPATH=src modal-pick run modal_app.py --mode lowbit
 PYTHONPATH=src modal-pick run modal_app.py --mode moe
 PYTHONPATH=src modal-pick run modal_app.py --mode moe --grouped --schemes bf16,selective_w4_int8,selective_w2_int8
+PYTHONPATH=src modal-pick run modal_app.py --mode decode
 PYTHONPATH=src uv run python -m int8_selective_moe.report results/
+uv run --extra dev python scripts/plot_results.py
 ```

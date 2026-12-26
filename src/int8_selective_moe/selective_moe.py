@@ -179,10 +179,9 @@ def apply_moe_quantization(
     replaced = dict.fromkeys(ROLES, 0)
     params = packed_bytes = 0
     routed_fmt = PRESETS[scheme].get("routed_expert", "bf16")
-    if grouped_moe and routed_fmt in ("w2", "w4"):
-        from .triton_grouped_moe import GroupedQuantMoEBlock
+    if grouped_moe and routed_fmt in ("bf16", "w2", "w4"):
+        from .triton_grouped_moe import GroupedBF16MoEBlock, GroupedQuantMoEBlock
 
-        bits = int(routed_fmt[1:])
         moe_names = [name for name, module in model.named_modules() if name and _is_qwen_moe_block(module)]
         for name in moe_names:
             block = model.get_submodule(name)
@@ -190,8 +189,12 @@ def apply_moe_quantization(
                 for proj in (expert.gate_proj, expert.up_proj, expert.down_proj):
                     counts["routed_expert"] += 1
                     params += proj.weight.numel()
-                    replaced["routed_expert"] += 1
-            grouped = GroupedQuantMoEBlock.from_qwen2_moe_block(block, bits, group_size)
+                    if routed_fmt != "bf16":
+                        replaced["routed_expert"] += 1
+            if routed_fmt == "bf16":
+                grouped = GroupedBF16MoEBlock.from_qwen2_moe_block(block)
+            else:
+                grouped = GroupedQuantMoEBlock.from_qwen2_moe_block(block, int(routed_fmt[1:]), group_size)
             packed_bytes += grouped.weight_bytes()
             parent, _, child = name.rpartition(".")
             setattr(model.get_submodule(parent) if parent else model, child, grouped)

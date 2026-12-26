@@ -1,4 +1,4 @@
-"""Grouped W4A16/W2A16 MoE: one tiled Triton launch instead of a per-expert loop."""
+"""Grouped BF16/W4A16/W2A16 MoE: one tiled Triton launch instead of a per-expert loop."""
 
 import torch
 from torch import nn
@@ -231,6 +231,148 @@ class GroupedQuantMoEBlock(nn.Module):
                 hidden, self.down_qw, self.down_scales, self.down_zeros,
                 flat_ids, torch.arange(m_total, device=hidden_states.device),
                 self.bits, self.group_size, self.intermediate_size,
+            )
+            routed = routed * flat_w[:, None]
+        final = routed.view(n_tok, self.top_k, self.hidden_size).sum(1)
+        final = final + F.sigmoid(self.shared_expert_gate(hidden_states)) * self.shared_expert(hidden_states)
+        return final.reshape(shape), router_logits
+
+
+if HAS_TRITON:
+    @triton.jit
+    def _grouped_bf16_moe_kernel(
+        X, W, TILE_EXPERT_IDS, TILE_TOKEN_IDS, NUM_TILES_PTR, ROUTING_WEIGHTS, Y,
+        M_TOTAL, N_X, N: tl.constexpr, K: tl.constexpr,
+        stride_xm, stride_xk, stride_we, stride_wk, stride_wn,
+        TOP_K: tl.constexpr, DIV_TOP_K: tl.constexpr, MUL_WEIGHT: tl.constexpr,
+        BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        tiles_n = tl.cdiv(N, BN)
+        pid_m = pid // tiles_n
+        if pid_m >= tl.load(NUM_TILES_PTR):
+            return
+        n = (pid % tiles_n) * BN + tl.arange(0, BN)
+        tok_ids = tl.load(TILE_TOKEN_IDS + pid_m * BM + tl.arange(0, BM))
+        valid_tok = (tok_ids >= 0) & (tok_ids < M_TOTAL)
+        safe_tok = tl.where(valid_tok, tok_ids, 0)
+        rows = safe_tok // TOP_K if DIV_TOP_K else safe_tok
+        expert_id = tl.load(TILE_EXPERT_IDS + pid_m)
+        rk = tl.arange(0, BK)
+        acc = tl.full((BM, BN), 0, tl.float32)
+        w = W + expert_id * stride_we
+        for block in range(tl.cdiv(K, BK)):
+            k = block * BK + rk
+            a = tl.load(
+                X + rows[:, None] * stride_xm + k[None, :] * stride_xk,
+                valid_tok[:, None] & (rows[:, None] < N_X) & (k[None, :] < K), other=0,
+            ).to(tl.bfloat16)
+            b = tl.load(
+                w + k[:, None] * stride_wk + n[None, :] * stride_wn,
+                (k[:, None] < K) & (n[None, :] < N), other=0,
+            ).to(tl.bfloat16)
+            acc = tl.dot(a, b, acc, out_dtype=tl.float32)
+        if MUL_WEIGHT:
+            acc *= tl.load(ROUTING_WEIGHTS + safe_tok, valid_tok, other=0).to(tl.float32)[:, None]
+        tl.store(
+            Y + safe_tok[:, None] * N + n[None, :], acc.to(tl.bfloat16),
+            valid_tok[:, None] & (n[None, :] < N),
+        )
+
+
+def grouped_bf16_moe_linear(
+    x: torch.Tensor, w: torch.Tensor,
+    tile_expert_ids: torch.Tensor, tile_token_ids: torch.Tensor, num_tiles: torch.Tensor,
+    m_total: int, top_k: int, div_top_k: bool,
+    routing_weights: torch.Tensor | None = None, block_m: int = 16,
+) -> torch.Tensor:
+    if not HAS_TRITON or not x.is_cuda or x.dtype != torch.bfloat16:
+        raise RuntimeError("Grouped BF16 MoE Triton linear requires CUDA BF16 activations and Triton")
+    n = w.shape[-1]
+    y = x.new_empty((m_total, n))
+    if m_total and n:
+        x, w = x.contiguous(), w.contiguous()
+        weights = y if routing_weights is None else routing_weights.contiguous()
+        bn, bk = 64, 64
+        grid = (tile_expert_ids.shape[0] * triton.cdiv(n, bn),)
+        with torch.cuda.device(x.device):
+            _grouped_bf16_moe_kernel[grid](
+                x, w, tile_expert_ids, tile_token_ids, num_tiles, weights, y,
+                m_total, x.shape[0], n, w.shape[-2],
+                *x.stride(), *w.stride(),
+                top_k, div_top_k, routing_weights is not None,
+                block_m, bn, bk, num_warps=4, num_stages=3,
+            )
+    return y
+
+
+def _ref_grouped_bf16_linear(
+    x: torch.Tensor, w: torch.Tensor, expert_ids: torch.Tensor, x_index: torch.Tensor,
+) -> torch.Tensor:
+    y = x.new_empty((expert_ids.numel(), w.shape[-1]))
+    for expert in range(w.shape[0]):
+        sel = expert_ids == expert
+        if not bool(sel.any()):
+            continue
+        y[sel] = F.linear(x[x_index[sel]], w[expert].t())
+    return y
+
+
+class GroupedBF16MoEBlock(nn.Module):
+    @classmethod
+    @torch.no_grad()
+    def from_qwen2_moe_block(cls, moe_block: nn.Module) -> "GroupedBF16MoEBlock":
+        block = cls()
+        block.gate = moe_block.gate
+        block.shared_expert = moe_block.shared_expert
+        block.shared_expert_gate = moe_block.shared_expert_gate
+        block.top_k = moe_block.top_k
+        block.norm_topk_prob = bool(getattr(moe_block, "norm_topk_prob", False))
+        block.num_experts = len(moe_block.experts)
+        gate_up, down = [], []
+        hidden = intermediate = None
+        for expert in moe_block.experts:
+            hidden, intermediate = expert.gate_proj.in_features, expert.gate_proj.out_features
+            gate_up.append(torch.cat((expert.gate_proj.weight.t(), expert.up_proj.weight.t()), 1))
+            down.append(expert.down_proj.weight.t())
+        block.hidden_size, block.intermediate_size = hidden, intermediate
+        block.register_buffer("gate_up_w", torch.stack(gate_up).to(torch.bfloat16).contiguous())
+        block.register_buffer("down_w", torch.stack(down).to(torch.bfloat16).contiguous())
+        return block.train(moe_block.training)
+
+    def weight_bytes(self) -> int:
+        return (self.gate_up_w.numel() + self.down_w.numel()) * self.gate_up_w.element_size()
+
+    def forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        shape = hidden_states.shape
+        hidden_states = hidden_states.reshape(-1, shape[-1])
+        n_tok = hidden_states.shape[0]
+        router_logits = self.gate(hidden_states)
+        routing_weights = F.softmax(router_logits, dim=1, dtype=torch.float)
+        routing_weights, selected = torch.topk(routing_weights, self.top_k, dim=-1)
+        if self.norm_topk_prob:
+            routing_weights /= routing_weights.sum(dim=-1, keepdim=True)
+        routing_weights = routing_weights.to(hidden_states.dtype)
+        flat_ids = selected.reshape(-1)
+        flat_w = routing_weights.reshape(-1)
+        m_total = flat_ids.numel()
+        use_triton = HAS_TRITON and hidden_states.is_cuda and hidden_states.dtype == torch.bfloat16
+        if use_triton:
+            bm = moe_block_m(m_total)
+            tiles = build_moe_tile_map(flat_ids, self.num_experts, bm)
+            gate_up = grouped_bf16_moe_linear(
+                hidden_states, self.gate_up_w, *tiles, m_total, self.top_k, True, block_m=bm,
+            )
+            hidden = F.silu(gate_up[:, :self.intermediate_size]) * gate_up[:, self.intermediate_size:]
+            routed = grouped_bf16_moe_linear(
+                hidden, self.down_w, *tiles, m_total, self.top_k, False, flat_w, bm,
+            )
+        else:
+            tok = torch.arange(n_tok, device=hidden_states.device).repeat_interleave(self.top_k)
+            gate_up = _ref_grouped_bf16_linear(hidden_states, self.gate_up_w, flat_ids, tok)
+            hidden = F.silu(gate_up[:, :self.intermediate_size]) * gate_up[:, self.intermediate_size:]
+            routed = _ref_grouped_bf16_linear(
+                hidden, self.down_w, flat_ids, torch.arange(m_total, device=hidden_states.device),
             )
             routed = routed * flat_w[:, None]
         final = routed.view(n_tok, self.top_k, self.hidden_size).sum(1)

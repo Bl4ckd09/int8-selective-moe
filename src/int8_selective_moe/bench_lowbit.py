@@ -1,7 +1,7 @@
 """Benchmark fused groupwise W4A16/W2A16 at CUDA MoE and LLM shapes (M, N, K)."""
 
 import argparse
-import json
+from . import provenance
 from pathlib import Path
 
 import torch
@@ -56,11 +56,16 @@ def _benchmark_shape(m, n, k):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="Path to the results JSON")
+    parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Output already exists")
+
     if not (torch.cuda.is_available() and HAS_TRITON):
         parser.error("Track C requires CUDA and Triton")
 
-    torch.manual_seed(0)
+    evidence = provenance.begin("lowbit", args)
+    torch.manual_seed(args.seed)
     with torch.inference_mode():
         results = [row for shape in SHAPES for row in _benchmark_shape(*shape)]
     payload = {
@@ -72,8 +77,7 @@ def main():
                                "one BF16 weight write and read for pytorch_dequant; not measured DRAM traffic",
         "results": results,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    provenance.write(args.output, payload, evidence)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 
 import argparse
 import json
+
+from .provenance import validate
 from pathlib import Path
 
 
@@ -42,6 +44,21 @@ def _table(columns, rows):
         yield "| " + " | ".join(format(row[key], spec) for _, key, spec in columns) + " |"
 
 
+def _load(path):
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if "provenance" in payload or "sha256" in payload or path.parent.parent.name == "runs":
+        validate(payload)
+        if path.parent.parent.name == "runs" and path.parent.name != payload["provenance"]["source"]["run_id"]:
+            raise ValueError("Different run directory")
+    return payload
+
+
+def _label(path, payload):
+    source = payload.get("provenance", {}).get("source")
+    identity = source["run_id"] if source else "legacy unverified"
+    return identity + (", smoke" if payload.get("smoke") else "")
+
+
 def render_report(directory: Path) -> str:
     sections = []
     for title, pattern, columns in (
@@ -53,9 +70,9 @@ def render_report(directory: Path) -> str:
         ("Track D — KV-cache decode", "moe_decode_*.json", TRACK_D),
     ):
         for path in sorted(directory.glob(pattern)):
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload = _load(path)
             sections.append("\n".join([
-                f"## {title} (`{path.name}`)", "", *_table(columns, payload["results"]),
+                f"## {title} (`{path.name}`, {_label(path, payload)})", "", *_table(columns, payload["results"]),
             ]))
     seen = {path.name for pattern in (
         "moe_selective_*.json", "moe_grouped_*.json", "moe_olmoe_*.json", "moe_decode_*.json",
@@ -63,11 +80,11 @@ def render_report(directory: Path) -> str:
     for path in sorted(directory.glob("moe_*.json")):
         if path.name in seen:
             continue
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = _load(path)
         rows = payload.get("results") or []
         if rows and "scheme" in rows[0] and "perplexity" in rows[0]:
             sections.append("\n".join([
-                f"## Track B — Selective MoE (`{path.name}`)", "", *_table(TRACK_B, rows),
+                f"## Track B — Selective MoE (`{path.name}`, {_label(path, payload)})", "", *_table(TRACK_B, rows),
             ]))
     return "\n\n".join(sections)
 

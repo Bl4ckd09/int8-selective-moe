@@ -1,5 +1,7 @@
 """Run a benchmark on Modal L40S and download its result JSON."""
 
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -37,10 +39,10 @@ def _result_name(mode: str, grouped: bool, model: str = "") -> str:
 
 
 @app.function(image=image, gpu="L40S", timeout=3600, volumes={"/hf-cache": cache})
-def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False, model: str = "") -> str:
+def benchmark(source: dict, seed: int, mode: str, schemes: list[str], smoke: bool, grouped: bool = False, model: str = "") -> str:
     name = _result_name(mode, grouped, model)
-    path = Path("/tmp") / name
-    cmd = [sys.executable, "-m", f"int8_selective_moe.bench_{mode}", "--output", str(path)]
+    path = Path("/tmp") / source["run_id"] / name
+    cmd = [sys.executable, "-m", f"int8_selective_moe.bench_{mode}", "--output", str(path), "--seed", str(seed)]
     if schemes:
         cmd.extend(["--arms" if mode == "decode" else "--schemes", *schemes])
     if smoke:
@@ -50,7 +52,7 @@ def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False,
     if model and mode == "moe":
         cmd.extend(["--model", model])
     try:
-        subprocess.run(cmd, check=True)
+        subprocess.run(cmd, check=True, env=dict(os.environ, MOE_LAUNCH=json.dumps(source)))
     finally:
         if mode in ("moe", "decode"):
             cache.commit()
@@ -58,7 +60,9 @@ def benchmark(mode: str, schemes: list[str], smoke: bool, grouped: bool = False,
 
 
 @app.local_entrypoint()
-def main(mode: str = "int8", schemes: str = "", smoke: bool = False, grouped: bool = False, model: str = ""):
+def main(mode: str = "int8", schemes: str = "", smoke: bool = False, grouped: bool = False, model: str = "", seed: int = 0):
+    from int8_selective_moe import provenance
+
     if mode not in RESULTS:
         raise SystemExit(f"--mode must be one of: {', '.join(RESULTS)}")
     if mode not in ("moe", "decode") and (schemes or smoke or grouped):
@@ -68,8 +72,19 @@ def main(mode: str = "int8", schemes: str = "", smoke: bool = False, grouped: bo
     if model and mode != "moe":
         raise SystemExit("--model requires --mode moe")
     selected = schemes.replace(",", " ").split()
-    payload = benchmark.remote(mode, selected, smoke, grouped, model)
-    path = Path("results") / _result_name(mode, grouped, model)
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(payload, encoding="utf-8")
+    root = Path(__file__).resolve().parent
+    source = provenance.launch(mode, root)
+    payload = json.loads(benchmark.remote(source, seed, mode, selected, smoke, grouped, model))
+    provenance.validate(payload, source)
+    config = payload["provenance"]["config"]
+    expected = {"seed": seed}
+    if mode == "moe":
+        expected.update(model=model or DEFAULT_MOE_MODEL, schemes=selected or None,
+                        smoke=smoke, grouped=grouped)
+    elif mode == "decode":
+        expected.update(arms=selected or None, smoke=smoke)
+    if any(config[k] != v for k, v in expected.items()):
+        raise ValueError("Returned benchmark differs from request")
+    path = root / "results" / "runs" / source["run_id"] / _result_name(mode, grouped, model)
+    provenance.save(path, payload)
     print(path)

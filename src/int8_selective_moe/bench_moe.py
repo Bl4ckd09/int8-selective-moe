@@ -2,7 +2,7 @@
 
 import argparse
 import gc
-import json
+from . import provenance
 import math
 from pathlib import Path
 
@@ -82,7 +82,11 @@ def main():
     parser.add_argument("--smoke", action="store_true", help="evaluate 4 chunks instead of 32")
     parser.add_argument("--grouped", action="store_true", help="fuse routed experts into one grouped W2/W4 kernel")
     parser.add_argument("--model", default=MODEL_ID, help="Hugging Face MoE model id")
+    parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Output already exists")
+
 
     import torch
 
@@ -96,10 +100,13 @@ def main():
         parser.error("Track B requires a CUDA GPU")
 
     from datasets import load_dataset
+    evidence = provenance.begin("moe", args)
+    torch.manual_seed(args.seed)
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     # Hugging Face uses the configured cache (HF_HOME and related variables).
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    revision = provenance.pin_model(args.model, evidence)
+    tokenizer = AutoTokenizer.from_pretrained(args.model, revision=revision)
     data = load_dataset(DATASET_ID, DATASET_CONFIG, split="test")
     chunk_count = 4 if args.smoke else 32
     token_count = chunk_count * CHUNK_SIZE
@@ -112,6 +119,7 @@ def main():
     ).input_ids
     if tokens.numel() != token_count:
         raise ValueError(f"WikiText-2 supplied {tokens.numel()} tokens, expected {token_count}")
+    evidence["token_ids_sha256"] = provenance.digest(tokens.tolist())
     chunks = tokens.view(chunk_count, 1, CHUNK_SIZE).to("cuda")
 
     results = []
@@ -119,11 +127,13 @@ def main():
     for i, scheme in enumerate(schemes):
         model = AutoModelForCausalLM.from_pretrained(
             args.model,
+            revision=revision,
             torch_dtype=torch.bfloat16,
             device_map={"": device},
             local_files_only=i > 0,
         ).eval()
         try:
+            provenance.check_model(model, revision)
             with torch.inference_mode():
                 stats = apply_moe_quantization(model, scheme, grouped_moe=args.grouped)
                 metrics = _evaluate(model, chunks)
@@ -151,8 +161,7 @@ def main():
         "and loss; excluding load, quantization, warmup, and probes.",
         "results": results,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    provenance.write(args.output, report, evidence)
 
 
 if __name__ == "__main__":

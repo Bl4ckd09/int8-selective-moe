@@ -1,7 +1,7 @@
 """Benchmark CUDA linear layers at LLM/MoE shapes, ordered (M, N, K)."""
 
 import argparse
-import json
+from . import provenance
 from pathlib import Path
 from statistics import median
 
@@ -98,7 +98,11 @@ def _benchmark_shape(torch, m, n, k):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path, help="Path to the results JSON")
+    parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Output already exists")
+
 
     import torch
 
@@ -112,7 +116,8 @@ def main():
     if not hasattr(torch, "_int_mm"):
         parser.error("Track A requires a PyTorch build with torch._int_mm")
 
-    torch.manual_seed(0)
+    evidence = provenance.begin("int8", args)
+    torch.manual_seed(args.seed)
     results = []
     with torch.inference_mode():
         for m, n, k in SHAPES:
@@ -127,8 +132,7 @@ def main():
         "latency_statistic": "median",
         "results": results,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    provenance.write(args.output, payload, evidence)
 
 
 if __name__ == "__main__":

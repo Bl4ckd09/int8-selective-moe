@@ -2,7 +2,7 @@
 
 import argparse
 import gc
-import json
+from . import provenance
 from pathlib import Path
 
 MODEL_ID = "Qwen/Qwen1.5-MoE-A2.7B-Chat"
@@ -35,6 +35,7 @@ def _measure(model, input_ids, decode_steps):
     next_tok, past = prefill()
     for _ in range(4):
         next_tok, past = _decode_step(model, next_tok, past)
+    del next_tok, past
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
 
@@ -72,7 +73,11 @@ def main():
     parser.add_argument("--prompt-len", type=int, default=128)
     parser.add_argument("--decode-steps", type=int, default=64)
     parser.add_argument("--smoke", action="store_true", help="batches 1 and 8, 8 decode steps")
+    parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Output already exists")
+
 
     import torch
 
@@ -87,8 +92,11 @@ def main():
     if not torch.cuda.is_available():
         parser.error("decode benchmark requires a CUDA GPU")
 
+    evidence = provenance.begin("decode", args)
+    torch.manual_seed(args.seed)
     from transformers import AutoModelForCausalLM
 
+    revision = provenance.pin_model(MODEL_ID, evidence)
     batches = [1, 8] if args.smoke else args.batches
     decode_steps = 8 if args.smoke else args.decode_steps
     prompt_len = args.prompt_len
@@ -97,22 +105,25 @@ def main():
     for i, arm in enumerate(arms):
         model = AutoModelForCausalLM.from_pretrained(
             MODEL_ID,
+            revision=revision,
             torch_dtype=torch.bfloat16,
             device_map={"": device},
             local_files_only=i > 0,
         ).eval()
         try:
+            provenance.check_model(model, revision)
             scheme, grouped = ARM_SCHEME[arm]
             with torch.inference_mode():
                 stats = apply_moe_quantization(model, scheme, grouped_moe=grouped)
                 vocab = model.config.vocab_size
                 for batch in batches:
-                    generator = torch.Generator(device="cuda").manual_seed(0)
+                    generator = torch.Generator(device="cuda").manual_seed(args.seed)
                     input_ids = torch.randint(
                         0, vocab, (batch, prompt_len), generator=generator, device="cuda",
                     )
+                    prompt_hash = provenance.digest(input_ids.tolist())
                     metrics = _measure(model, input_ids, decode_steps)
-                    results.append({"arm": arm, "batch": batch, **stats, **metrics})
+                    results.append({"arm": arm, "batch": batch, "prompt_sha256": prompt_hash, **stats, **metrics})
         finally:
             del model
             gc.collect()
@@ -130,8 +141,7 @@ def main():
         "peak_vram_scope": "Peak CUDA allocated GB during timed prefill and decode, excluding load, quantization, and warmup.",
         "results": results,
     }
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    provenance.write(args.output, report, evidence)
 
 
 if __name__ == "__main__":

@@ -6,19 +6,19 @@ Two GPU quantization benchmarks run on Modal NVIDIA L40S (`$1.99/hr`, `test-for-
 
 Compares `F.linear` (BF16 cuBLAS), our fused Triton W8A8 dynamic INT8 kernel (`triton_dyn_int8`: ahead-of-time per-channel INT8 weights + runtime Triton per-row INT8 activation quantization + autotuned Triton INT8 matmul returning BF16), and `torch._int_mm` with PyTorch dynamic per-row quantization.
 
-| Shape `(M, N, K)` | BF16 ms (TFLOPS) | Triton W8A8 ms (TFLOPS) | Speedup vs BF16 | `torch._int_mm` ms | Triton vs `torch._int_mm` | Rel L2 | Cosine |
+| Shape `(M, N, K)` | BF16 ms (TFLOPS) | Triton W8A8 ms (TOPS) | Speedup vs BF16 | `torch._int_mm` ms | Triton vs `torch._int_mm` | Rel L2 | Cosine |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| `(16, 4096, 4096)` | 0.022 (25.0) | 0.073 (7.4) | 0.30x | 0.084 | 1.15x | 0.0101 | 0.99995 |
-| `(64, 4096, 4096)` | 0.032 (67.7) | 0.078 (27.6) | 0.41x | 0.083 | 1.06x | 0.0099 | 0.99995 |
-| `(512, 4096, 4096)` | 0.070 (246.7) | 0.077 (223.7) | 0.91x | 0.137 | 1.78x | 0.0098 | 0.99995 |
-| `(2048, 2048, 2048)` | 0.074 (233.0) | 0.077 (223.7) | 0.96x | 0.172 | 2.23x | 0.0095 | 0.99996 |
-| `(2048, 4096, 4096)` | 0.259 (265.3) | **0.158 (435.8)** | **1.64x** | 0.500 | **3.16x** | 0.0098 | 0.99995 |
-| `(2048, 4096, 14336)` | 1.087 (221.2) | **0.655 (367.0)** | **1.66x** | 2.880 | **4.40x** | 0.0104 | 0.99995 |
-| `(4096, 4096, 4096)` | 0.571 (240.5) | **0.334 (411.1)** | **1.71x** | 1.219 | **3.65x** | 0.0098 | 0.99995 |
-| `(4096, 2048, 5632)` | 0.354 (266.7) | **0.239 (396.0)** | **1.49x** | 1.662 | **6.95x** | 0.0100 | 0.99995 |
+| `(16, 4096, 4096)` | 0.022 (25.0) | 0.073 (7.4) | 0.30x | 0.084 | 1.15x | 0.0100 | 0.99995 |
+| `(64, 4096, 4096)` | 0.032 (67.7) | 0.078 (27.6) | 0.41x | 0.083 | 1.07x | 0.0098 | 0.99995 |
+| `(512, 4096, 4096)` | 0.070 (246.7) | 0.077 (223.7) | 0.91x | 0.137 | 1.79x | 0.0098 | 0.99995 |
+| `(2048, 2048, 2048)` | 0.074 (233.0) | 0.077 (223.7) | 0.96x | 0.172 | 2.24x | 0.0095 | 0.99996 |
+| `(2048, 4096, 4096)` | 0.259 (265.3) | **0.158 (435.8)** | **1.64x** | 0.500 | **3.17x** | 0.0098 | 0.99995 |
+| `(2048, 4096, 14336)` | 1.087 (221.2) | **0.655 (367.0)** | **1.66x** | 2.880 | **4.39x** | 0.0104 | 0.99995 |
+| `(4096, 4096, 4096)` | 0.571 (240.5) | **0.334 (411.1)** | **1.71x** | 1.219 | **3.64x** | 0.0098 | 0.99995 |
+| `(4096, 2048, 5632)` | 0.354 (266.7) | **0.239 (396.0)** | **1.48x** | 1.662 | **6.97x** | 0.0100 | 0.99995 |
 
 Key findings:
-1. On compute-bound prefill shapes (`M >= 2048`, `N, K >= 4096`), `triton_dyn_int8` beats BF16 cuBLAS by **1.49x to 1.71x** (peaking at **435.8 TFLOPS** vs 265.3 TFLOPS) and beats `torch._int_mm` by **3.16x to 6.95x** while keeping `0.99995` cosine similarity (`rel_l2 <= 0.0104`).
+1. On the four shapes where INT8 won, throughput was 1.48x to 1.71x BF16 and 3.17x to 6.97x the dynamic PyTorch path. These ratios use the full latency values in the JSON. The PyTorch comparison includes activation quantization and output rescaling. Repeated trials reused the same tensors without an L2 flush.
 2. On launch-bound decode shapes (`M <= 64`), BF16 cuBLAS stays faster (0.022-0.032 ms vs 0.073-0.078 ms) because the extra dynamic activation quantization kernel and Triton launch overhead exceed the Tensor Core savings.
 
 ## Track B: Selective-Bit MoE Quantization (`results/moe_selective_l40s.json`)
@@ -76,7 +76,7 @@ Isolates launch-overhead reduction (`bf16_seq` vs `bf16_grouped`) from memory-ba
 | `selective_w2_bf16` | 1 / 8 / 32 | **4422** / 19524 / 26061 | **36.2 / 290.6 / 1146.7** | 27.6 / 27.5 / **27.9** | 7.71 / 8.35 / 10.52 | 0.99x / **1.06x / 1.54x** | 4.76x / 5.59x / **6.40x** |
 
 Key findings:
-1. Keeping attention and shared experts in BF16 (`selective_w4_bf16` / `selective_w2_bf16`, +1.2 GB VRAM) removes the dynamic INT8 activation-quantization tax at low batch sizes: decode matches `bf16_grouped` at `batch=1` (`36.2` vs `36.6 tok/s`, 3.7x less VRAM), beats it at `batch=8` (`290.6` vs `273.6`), and reaches **1,121-1,147 tok/s** at `batch=32` (**1.50x-1.54x faster than `bf16_grouped`**, **6.25x-6.40x faster than `bf16_seq`**).
+1. At batch 1, W4 and W2 with BF16 attention and shared experts reached 36.0 and 36.2 tokens/s versus 36.6 for grouped BF16. Each arm and batch used one timed sequence. Historical peak memory includes the live warmup cache at the start of measurement.
 2. `selective_w2_int8` / `selective_w4_int8` remain best for maximum prefill throughput at large batch (`28,933 tok/s` at `batch=32`) and lowest absolute VRAM (`6.51-9.31 GB`).
 
 ## Track E: Cross-Model Validation on OLMoE-1B-7B (`results/moe_olmoe_l40s.json`)

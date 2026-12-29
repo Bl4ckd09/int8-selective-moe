@@ -6,9 +6,11 @@ Five GPU quantization benchmarks on an NVIDIA L40S (Modal, `$1.99/hr`): Dynamic 
 
 ## Headline L40S results
 
-- **Dynamic INT8 Triton (Track A):** **1.49x-1.71x** faster than BF16 cuBLAS on compute-bound prefill shapes (up to **435.8 TFLOPS**, `0.99995` cosine sim) and **3.2x-7.0x** faster than `torch._int_mm`.
+These historical runs lack commit and checkpoint records. The chart and tables use the original JSON files.
+
+- Dynamic INT8 beat BF16 on four of eight shapes (1.48x to 1.71x throughput) and lost on four (0.30x to 0.96x). The fastest measured INT8 shape reached 435.8 TOPS. The tests reused inputs and weights without flushing L2.
 - **Selective 2-bit MoE rescue (Tracks B & E):** Uniform 2-bit collapses to gibberish on both models (`1661.53` PPL on Qwen1.5-MoE, `2854.77` PPL on OLMoE-1B-7B). Keeping routed experts at 2-bit while protecting attention, router, and shared experts (`selective_w2_int8`) rescues PPL **104x** on Qwen1.5-MoE (`15.98` PPL, `7.19 GB` VRAM, 4.09x cut) and **114x** on OLMoE-1B-7B (`24.97` PPL, `2.97 GB` VRAM, 4.76x cut).
-- **Grouped-MoE KV-cache decode (Track D):** Collapsing 4,320 sequential expert launches into 48 grouped Triton launches plus keeping attention and shared experts in BF16 (`selective_w4_bf16` / `selective_w2_bf16`) reaches **1,121-1,147 tok/s** at `batch=32` decode (**1.50x-1.54x** faster than grouped BF16, **6.25x-6.40x** faster than HF sequential BF16, at 2.3x-3.0x less VRAM) while matching grouped BF16 at `batch=1`.
+- At batch 32, grouped W4 and W2 decode reached 1,121 and 1,147 tokens/s respectively, compared with 745 for grouped BF16 and 179 for sequential BF16. At batch 1 they reached 36.0 and 36.2 versus 36.6 for grouped BF16. Each setting used one timed sequence with synthetic prompts. The warmup KV cache could inflate historical peak memory readings.
 
 ## Tracks
 
@@ -57,4 +59,8 @@ uv run python -m int8_selective_moe.report results/
 uv run --extra dev python scripts/plot_results.py
 ```
 
-Modal caches Hugging Face downloads in `int8-selective-moe-hf-cache` and writes results locally to `results/int8_bench_l40s.json`, `results/moe_selective_l40s.json`, `results/lowbit_bench_l40s.json`, `results/moe_grouped_l40s.json`, `results/moe_decode_l40s.json`, and `results/moe_olmoe_l40s.json`. MoE smoke and full runs use the same result filename; keep copies if comparing them. On an existing CUDA machine with the GPU dependencies listed in `modal_app.py`, run `python -m int8_selective_moe.bench_<mode> --output PATH`; `bench_moe` also accepts space-separated `--schemes` and `--smoke`.
+Modal stores each new result in `results/runs/<run_id>/`. Run `PYTHONPATH=src python -m int8_selective_moe.report results/runs/<run_id>` to inspect it. The commands above for `results/` and the plot still read the historical files.
+
+Commit source edits before launching. Pass `--seed` to override the default of zero. On a CUDA machine with the dependencies in `modal_app.py`, use `PYTHONPATH=src python -m int8_selective_moe.bench_<mode> --output PATH` with a new path. Model benchmarks resolve a Hugging Face revision online and reuse it across arms. The report records the revision and token hashes. It does not hash the model weights.
+
+The loader checks the result and configuration digests. These detect accidental changes. Anyone who can rewrite a file can also recompute its digests.

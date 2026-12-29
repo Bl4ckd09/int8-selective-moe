@@ -8,9 +8,7 @@
       "biased_dot": true,
       "preserves_fp16": true
     },
-    "advisory": [
-      "preserves_fp16"
-    ],
+    "advisory": [],
     "debt": {},
     "control": "biased_dot",
     "rejected": false

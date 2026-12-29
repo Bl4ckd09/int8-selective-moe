@@ -34,8 +34,9 @@ def int8_linear_ref(
     result = acc.float().mul_(x_s.unsqueeze(-1)).mul_(w_s)
     if bias is not None:
         result.add_(bias)
-    dtype = torch.float32 if x.device.type == "cpu" and x.dtype == torch.float32 else torch.bfloat16
-    return result.to(dtype)
+    if x.dtype == torch.float16 or (x.device.type == "cpu" and x.dtype == torch.float32):
+        return result.to(x.dtype)
+    return result.to(torch.bfloat16)
 
 
 class DynamicInt8Linear(nn.Module):

@@ -615,3 +615,20 @@ def test_apply_moe_quantization_grouped_bf16():
     with torch.inference_mode():
         y = model(x)
     assert y.shape == (3, 16) and y.dtype == torch.bfloat16 and y.isfinite().all()
+
+
+@pytest.mark.parametrize("device", [
+    "cpu",
+    pytest.param("cuda", marks=pytest.mark.skipif(
+        not (HAS_TRITON and torch.cuda.is_available()), reason="requires CUDA and Triton")),
+])
+def test_dynamic_int8_preserves_fp16_precision(device):
+    # 1 + 2^-10 is representable in FP16 but rounds to 1 in BF16.
+    x = torch.ones((2, 3, 2), device=device, dtype=torch.float16)[..., ::2]
+    weight = torch.ones((1, 1), device=device, dtype=torch.int8)
+    scale = torch.ones(1, device=device, dtype=torch.float32)
+    bias = torch.tensor([2**-10], device=device, dtype=x.dtype)
+    layer = DynamicInt8Linear(weight, scale, bias)
+    for actual in (int8_linear_ref(x, weight, scale, bias), layer(x)):
+        torch.testing.assert_close(actual, torch.full_like(x, 1 + 2**-10), rtol=0, atol=0)
+    assert layer(x[:0]).dtype == torch.float16

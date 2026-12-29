@@ -12,7 +12,7 @@ Create the following structure:
 - `src/int8_selective_moe/int8_linear.py`:
   - `quantize_weights_int8(weight: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]`: per-output-channel symmetric INT8 quantization (`W_q` int8 `[N, K]`, `W_s` float32 `[N]`), guarding against zero rows (`clamp(min=1e-8)`).
   - `quantize_activations_per_row_ref(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]`: pure PyTorch per-row symmetric INT8 quantization (`X_q` int8 `[M, K]`, `X_s` float32 `[M]`).
-  - `int8_linear_ref(x: torch.Tensor, w_q: torch.Tensor, w_s: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor`: exact PyTorch CPU/CUDA reference returning `bf16` (or matching input dtype if fp32 on CPU).
+  - `int8_linear_ref(x: torch.Tensor, w_q: torch.Tensor, w_s: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor`: exact PyTorch CPU/CUDA reference returning FP16 for FP16 inputs, FP32 for CPU FP32 inputs, and BF16 otherwise.
   - `DynamicInt8Linear(nn.Module)`: drop-in replacement for `nn.Linear` with `from_linear(cls, linear: nn.Linear)`. Stores `w_q` (int8), `w_s` (float32), optional `bias`. On CUDA when Triton is available, calls `triton_dynamic_int8_linear(x, self.w_q, self.w_s, self.bias)`; on CPU or fallback, calls `int8_linear_ref`. Handles arbitrary leading batch dimensions `(*, K) -> (*, N)`.
 - `src/int8_selective_moe/triton_int8_kernel.py`:
   - Guard `import triton` so importing on macOS CPU does not crash (expose `HAS_TRITON = True/False`).
@@ -20,7 +20,7 @@ Create the following structure:
   - Triton autotuned W8A8 matmul kernel `_int8_matmul_dequant_kernel` + wrapper `triton_int8_matmul(x_q, w_q, x_s, w_s, bias=None)`:
     - Takes `x_q` `[M, K]` int8, `w_q` `[N, K]` int8 (pass strides so `W^T` is read without copying or pre-transpose as `[K, N]` contiguous—whichever is fastest for Triton Tensor Cores; document layout clearly!).
     - Accumulates `tl.dot(a, b, acc)` in `tl.int32` (`out_dtype=tl.int32`).
-    - Epilogue multiplies `acc.to(tl.float32) * x_s[:, None] * w_s[None, :]`, adds optional `bias[None, :]`, casts to `tl.bfloat16`.
+    - Epilogue multiplies `acc.to(tl.float32) * x_s[:, None] * w_s[None, :]`, adds optional `bias[None, :]`, stores directly in the output dtype (FP16 for FP16 inputs, BF16 otherwise).
     - Autotune configs covering small `M` (decode) and large `M` (prefill), using `GROUP_SIZE_M = 8` L2 swizzling.
   - `triton_dynamic_int8_linear(x, w_q, w_s, bias=None)`: reshapes `(*, K)` to `(M, K)`, runs `quantize_activations_per_row_triton`, runs `triton_int8_matmul`, reshapes to `(*, N)`.
 - `src/int8_selective_moe/selective_moe.py`:

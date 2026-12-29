@@ -79,7 +79,7 @@ if HAS_TRITON:
         if HAS_BIAS:
             bias = tl.load(BIAS + n * BS, n < N, other=0).to(tl.float32)
             y += bias[None, :]
-        tl.store(Y + m[:, None] * N + n[None, :], y.to(tl.bfloat16),
+        tl.store(Y + m[:, None] * N + n[None, :], y,
                  (m[:, None] < M) & (n[None, :] < N))
 
 
@@ -100,13 +100,15 @@ def quantize_activations_per_row_triton(x: torch.Tensor) -> tuple[torch.Tensor, 
 
 def triton_int8_matmul(
     x_q: torch.Tensor, w_q: torch.Tensor, x_s: torch.Tensor, w_s: torch.Tensor,
-    bias: torch.Tensor | None = None,
+    bias: torch.Tensor | None = None, *, output_dtype: torch.dtype = torch.bfloat16,
 ) -> torch.Tensor:
     if not HAS_TRITON or not x_q.is_cuda:
         raise RuntimeError("Triton INT8 matmul requires CUDA and Triton")
     m, k = x_q.shape
     n = w_q.shape[0]
-    y = torch.empty((m, n), device=x_q.device, dtype=torch.bfloat16)
+    if output_dtype not in (torch.bfloat16, torch.float16):
+        raise ValueError("Expected BF16 or FP16 output")
+    y = torch.empty((m, n), device=x_q.device, dtype=output_dtype)
     if m and n:
         m_bucket = max(16, min(4096, triton.next_power_of_2(m)))
         grid = lambda meta: (triton.cdiv(m, meta["BM"]) * triton.cdiv(n, meta["BN"]),)
@@ -124,4 +126,6 @@ def triton_dynamic_int8_linear(
 ) -> torch.Tensor:
     leading = x.shape[:-1]
     x_q, x_s = quantize_activations_per_row_triton(x.reshape(prod(leading), x.shape[-1]))
-    return triton_int8_matmul(x_q, w_q, x_s, w_s, bias).reshape(*leading, w_q.shape[0])
+    dtype = torch.float16 if x.dtype == torch.float16 else torch.bfloat16
+    out = triton_int8_matmul(x_q, w_q, x_s, w_s, bias, output_dtype=dtype)
+    return out.reshape(*leading, w_q.shape[0])

@@ -10,7 +10,7 @@ These historical runs lack commit and checkpoint records. The chart and tables u
 
 - Dynamic INT8 beat BF16 on four of eight shapes (1.48x to 1.71x throughput) and lost on four (0.30x to 0.96x). The fastest measured INT8 shape reached 435.8 TOPS. The tests reused inputs and weights without flushing L2.
 - **Selective 2-bit MoE rescue (Tracks B & E):** Uniform 2-bit collapses to gibberish on both models (`1661.53` PPL on Qwen1.5-MoE, `2854.77` PPL on OLMoE-1B-7B). Keeping routed experts at 2-bit while protecting attention, router, and shared experts (`selective_w2_int8`) rescues PPL **104x** on Qwen1.5-MoE (`15.98` PPL, `7.19 GB` VRAM, 4.09x cut) and **114x** on OLMoE-1B-7B (`24.97` PPL, `2.97 GB` VRAM, 4.76x cut).
-- At batch 32, grouped W4 and W2 decode reached 1,121 and 1,147 tokens/s respectively, compared with 745 for grouped BF16 and 179 for sequential BF16. At batch 1 they reached 36.0 and 36.2 versus 36.6 for grouped BF16. Each setting used one timed sequence with synthetic prompts. The warmup KV cache could inflate historical peak memory readings.
+- At batch 32, grouped W4 and W2 with BF16 attention and shared experts reached 1,121 and 1,147 tokens/s respectively, compared with 745 for grouped BF16 and 179 for sequential BF16. At batch 1 they reached 36.0 and 36.2 versus 36.6 for grouped BF16. Each setting used one timed sequence with synthetic prompts. The warmup KV cache could inflate historical peak memory readings.
 
 ## Tracks
 
@@ -64,3 +64,7 @@ Modal stores each new result in `results/runs/<run_id>/`. Run `PYTHONPATH=src py
 Commit source edits before launching. Pass `--seed` to override the default of zero. On a CUDA machine with the dependencies in `modal_app.py`, use `PYTHONPATH=src python -m int8_selective_moe.bench_<mode> --output PATH` with a new path. Model benchmarks resolve a Hugging Face revision online and reuse it across arms. The report records the revision and token hashes. It does not hash the model weights.
 
 The loader checks the result and configuration digests. These detect accidental changes. Anyone who can rewrite a file can also recompute its digests.
+
+New runs record elapsed seconds and the expert path observed during warmup. With `--grouped`, BF16, W4 and W2 use grouped blocks. W8A8 still uses sequential experts. This field describes the routing implementation. It does not certify a specific GPU kernel.
+
+The loader checks the expected rows and recomputes rates from recorded times. Runs under `results/runs/` that lack required timing or routing fields fail validation. The original JSON files in `results/` remain available as unverified historical results.

@@ -632,3 +632,38 @@ def test_dynamic_int8_preserves_fp16_precision(device):
     for actual in (int8_linear_ref(x, weight, scale, bias), layer(x)):
         torch.testing.assert_close(actual, torch.full_like(x, 1 + 2**-10), rtol=0, atol=0)
     assert layer(x[:0]).dtype == torch.float16
+
+
+@pytest.mark.parametrize("scheme,expected", [
+    ("uniform_w8a8", "sequential"), ("bf16", "grouped"), ("selective_w2_int8", "grouped"),
+])
+def test_observe_expert_path(scheme, expected):
+    from int8_selective_moe.selective_moe import observe_expert_path
+
+    model = _GroupedTinyMoE().bfloat16().eval()
+    apply_moe_quantization(model, scheme, grouped_moe=True)
+    path, _ = observe_expert_path(model, lambda: model(torch.ones(2, 64, dtype=torch.bfloat16)))
+    assert path == expected
+    with pytest.raises(ValueError, match="Missing or mixed"):
+        observe_expert_path(model, lambda: None)
+    assert not model.mlp._forward_pre_hooks
+
+
+def test_decode_checks_warmup_path_before_timing():
+    from types import SimpleNamespace
+    from int8_selective_moe.bench_decode import _measure
+
+    class Switch(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.prefill = _GroupedTinyMoE().bfloat16()
+            apply_moe_quantization(self.prefill, "bf16", grouped_moe=True)
+            self.decode = _GroupedTinyMoE().bfloat16()
+
+        def forward(self, input_ids, use_cache, past_key_values=None):
+            block = self.prefill if past_key_values is None else self.decode
+            logits = block(torch.ones(2, 64, dtype=torch.bfloat16))
+            return SimpleNamespace(logits=logits.unsqueeze(0), past_key_values=True)
+
+    with pytest.raises(ValueError, match="changed between prefill and decode"):
+        _measure(Switch(), torch.ones(1, 2, dtype=torch.long), 4)

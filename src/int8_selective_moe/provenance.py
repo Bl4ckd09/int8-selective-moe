@@ -8,6 +8,8 @@ import re
 import subprocess
 import uuid
 
+from .validation import validate_rows
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -78,13 +80,14 @@ def validate(payload, source=None):
     if digest(config) != evidence["config_sha256"] or type(config["seed"]) is not int:
         raise ValueError("Configuration mismatch")
     mode = evidence["source"]["mode"]
+    validate_rows(payload, mode, config)
     if mode in ("moe", "decode"):
         if (payload["model"] != evidence["model"]
                 or not re.fullmatch("[a-f0-9]{40}", evidence["model_revision"])
                 or payload["smoke"] is not config["smoke"]):
             raise ValueError("Model or smoke setting mismatch")
     if mode == "moe":
-        if (payload["model"] != config["model"] or payload["grouped"] != config["grouped"]
+        if (payload["model"] != config["model"] or payload["grouped"] is not config["grouped"]
                 or not re.fullmatch("[a-f0-9]{64}", evidence["token_ids_sha256"])):
             raise ValueError("MoE input mismatch")
     if mode == "decode":

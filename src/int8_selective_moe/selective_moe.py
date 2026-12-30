@@ -225,3 +225,27 @@ def apply_moe_quantization(
         "effective_bits": 8 * packed_bytes / params if params else 0.0,
         "packed_weight_gb": packed_bytes / 1e9, "bf16_weight_gb": 2 * params / 1e9,
     }
+
+
+def observe_expert_path(model, warmup):
+    """Observe the expert blocks invoked during warmup, outside timed forwards."""
+    from .triton_grouped_moe import GroupedBF16MoEBlock, GroupedQuantMoEBlock
+
+    grouped_types = (GroupedBF16MoEBlock, GroupedQuantMoEBlock)
+    paths = set()
+
+    def observe(block, args):
+        paths.add("grouped" if isinstance(block, grouped_types) else "sequential")
+
+    hooks = []
+    try:
+        for module in model.modules():
+            if isinstance(module, grouped_types) or _is_qwen_moe_block(module):
+                hooks.append(module.register_forward_pre_hook(observe))
+        result = warmup()
+    finally:
+        for hook in hooks:
+            hook.remove()
+    if len(paths) != 1:
+        raise ValueError(f"Missing or mixed expert execution during warmup: {sorted(paths)}")
+    return paths.pop(), result

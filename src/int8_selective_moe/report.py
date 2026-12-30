@@ -38,6 +38,9 @@ TRACK_D = (
 
 
 def _table(columns, rows):
+    if columns in (TRACK_B, TRACK_D):
+        columns = (*columns, ("Expert path", "expert_path", "s"))
+        rows = (dict(row, expert_path=row.get("expert_path") or "unverified") for row in rows)
     yield "| " + " | ".join(label for label, _, _ in columns) + " |"
     yield "| " + " | ".join("---" if spec == "s" else "---:" for _, _, spec in columns) + " |"
     for row in rows:
@@ -64,7 +67,7 @@ def render_report(directory: Path) -> str:
     for title, pattern, columns in (
         ("Track A — Dynamic INT8", "int8_bench_*.json", TRACK_A),
         ("Track B — Selective MoE", "moe_selective_*.json", TRACK_B),
-        ("Track B — Grouped MoE", "moe_grouped_*.json", TRACK_B),
+        ("Track B — MoE with grouping requested", "moe_grouped_*.json", TRACK_B),
         ("Track B — OLMoE", "moe_olmoe_*.json", TRACK_B),
         ("Track C — Fused W4A16/W2A16", "lowbit_bench_*.json", TRACK_C),
         ("Track D — KV-cache decode", "moe_decode_*.json", TRACK_D),

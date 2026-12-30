@@ -36,15 +36,20 @@ def test_launch(repo, mode, monkeypatch):
 
 
 def test_output_and_mutations(repo):
-    evidence = p.begin("decode", Namespace(seed=7, smoke=True), repo)
-    evidence.update(model="model", model_revision="a"*40)
+    from int8_selective_moe.bench_decode import MODEL_ID
+    evidence = p.begin("decode", Namespace(seed=7, smoke=True, arms=["bf16_seq"],
+                                           batches=[1, 8, 32], prompt_len=128, decode_steps=64), repo)
+    evidence.update(model=MODEL_ID, model_revision="a"*40)
     source = evidence["source"]
     path = repo / "runs" / source["run_id"] / "moe_decode_example.json"
     row = dict(arm="bf16_seq", batch=1, prompt_sha256="b"*64, prefill_tok_per_sec=10,
                decode_tok_per_sec=1, ms_per_step=1000, peak_vram_gb=1)
-    result = dict(results=[row], model="model", smoke=True)
+    row.update(expert_path="sequential", decode_seconds=8, prefill_seconds=12.8)
+    result = dict(results=[row, dict(row, batch=8, decode_tok_per_sec=8, prefill_seconds=102.4)],
+                  model=MODEL_ID, smoke=True, arms=["bf16_seq"], batches=[1, 8], prompt_len=128, decode_steps=8)
     p.write(path, result, evidence)
     assert "smoke" in render_report(path.parent)
+    assert "sequential" in render_report(path.parent)
     with pytest.raises(FileExistsError):
         p.write(path, result, evidence)
     with pytest.raises(ValueError, match="Different launch"):
@@ -75,3 +80,112 @@ def test_published_int8_ratios():
         cells = line.replace("*", "").split("|")
         for col, other in ((4, baseline), (6, reference)):
             assert cells[col].strip() == f"{other['latency_ms']/triton['latency_ms']:.2f}x"
+
+
+def _publish(repo, mode, config, payload):
+    evidence = p.begin(mode, Namespace(seed=7, **config), repo)
+    if mode in ("moe", "decode"):
+        evidence.update(model=payload["model"], model_revision="a"*40, token_ids_sha256="b"*64)
+    path = repo / "runs" / evidence["source"]["run_id"] / "sample.json"
+    p.write(path, payload, evidence)
+    return _load(path)
+
+
+@pytest.mark.parametrize("fault", ["missing", "duplicate", "unknown", "rate", "step", "prefill",
+                                   "header", "prompt", "path", "zero", "bool", "bad_header", "bad_smoke"])
+def test_decode_rejects_bad_rows_before_hashing(repo, fault):
+    data = json.loads((Path(__file__).parents[1] / "results/moe_decode_l40s.json").read_text())
+    config = dict(arms=None, batches=[1, 8, 32], smoke=False, prompt_len=128, decode_steps=64)
+    rows = data["results"]
+    for row in rows:
+        row.update(prompt_sha256=p.digest(row["batch"]),
+                   expert_path="sequential" if row["arm"] == "bf16_seq" else "grouped",
+                   prefill_seconds=row["batch"] * 128 / row["prefill_tok_per_sec"],
+                   decode_seconds=row["batch"] * 64 / row["decode_tok_per_sec"])
+    _publish(repo, "decode", config, data)
+    first = rows[0]
+    mutations = {
+        "missing": lambda: rows.pop(),
+        "duplicate": lambda: rows.append(first),
+        "unknown": lambda: first.update(arm="other"),
+        "rate": lambda: first.update(decode_tok_per_sec=999999),
+        "step": lambda: first.update(ms_per_step=1),
+        "prefill": lambda: first.update(prefill_tok_per_sec=1),
+        "header": lambda: data.update(decode_steps=8),
+        "prompt": lambda: first.update(prompt_sha256="f"*64),
+        "path": lambda: first.update(expert_path="grouped"),
+        "zero": lambda: first.update(decode_seconds=0),
+        "bool": lambda: first.update(batch=True),
+        "bad_header": lambda: data.update(batches=[True, 8, 32]),
+        "bad_smoke": lambda: (data.update(smoke=0), config.update(smoke=0)),
+    }
+    mutations[fault]()
+    with pytest.raises(ValueError):
+        _publish(repo, "decode", config, data)
+
+
+@pytest.mark.parametrize("mode", ["int8", "lowbit"])
+def test_linear_rows(repo, mode):
+    data = json.loads((Path(__file__).parents[1] / f"results/{mode}_bench_l40s.json").read_text())
+    _publish(repo, mode, {}, data)
+    rate = "tflops" if mode == "int8" else "effective_gb_s"
+    data["results"][1][rate] *= 2
+    with pytest.raises(ValueError):
+        _publish(repo, mode, {}, data)
+    data["results"][1][rate] /= 2
+    data["results"][1]["latency_ms"] *= 2
+    with pytest.raises(ValueError):
+        _publish(repo, mode, {}, data)
+    data["results"][1]["latency_ms"] /= 2
+    data["results"].pop()
+    with pytest.raises(ValueError):
+        _publish(repo, mode, {}, data)
+
+
+def test_moe_rows(repo):
+    data = json.loads((Path(__file__).parents[1] / "results/moe_selective_l40s.json").read_text())
+    data["grouped"] = True
+    config = dict(model=data["model"], grouped=True, smoke=False, schemes=[r["scheme"] for r in data["results"]])
+    for row in data["results"]:
+        row["expert_path"] = "sequential" if row["scheme"] == "uniform_w8a8" else "grouped"
+        row["forward_seconds"] = data["input_tokens"] / row["tokens_per_second"]
+    _publish(repo, "moe", config, data)
+    data["results"][1]["expert_path"] = "grouped"
+    with pytest.raises(ValueError):
+        _publish(repo, "moe", config, data)
+    data["results"][1]["expert_path"] = "sequential"
+    data["results"].pop()
+    with pytest.raises(ValueError):
+        _publish(repo, "moe", config, data)
+
+
+def test_historical_probe_verdicts():
+    """Check the specific saved failures without executing generated Python."""
+    import ast
+
+    root = Path(__file__).parents[1]
+    tables = (root / "RESULTS.md").read_text().split("## Track E:")
+    for index, dataset, scheme, verdict in [
+        (0, "selective", "selective_w2_int8", "408 / infinite recursion / Tokyo"),
+        (1, "olmoe", "selective_w2_int8", "wrong (120) / syntax error / Tokyo"),
+        (1, "olmoe", "selective_w2_quant_router_shared", "incomplete / missing return / Tokyo"),
+    ]:
+        rows = json.loads((root / f"results/moe_{dataset}_l40s.json").read_text())["results"]
+        probes, = [r["probes"] for r in rows if r["scheme"] == scheme]
+        code = probes["code"]["completion"].split("```python\n")[1].split("```")[0]
+        if dataset == "selective":
+            fn = ast.parse(code).body[0]
+            assert isinstance(fn.body[0], ast.Return)
+            assert ast.unparse(fn.body[0].value) == "largestElement(list)"
+            assert fn.name == "largestElement"
+        elif scheme == "selective_w2_int8":
+            with pytest.raises(SyntaxError):
+                ast.parse(code)
+            assert "17 times 24 is 120" in probes["math"]["completion"]
+        else:
+            branch = ast.parse(code).body[0].body[0]
+            assert isinstance(branch, ast.If)
+            assert not any(isinstance(node, ast.Return) for node in branch.orelse)
+        line, = [r for r in tables[index].splitlines() if r.startswith(f"| `{scheme}` |") and "Tokyo" in r]
+        assert verdict in line
+    assert "gets all three probes right" not in tables[0]

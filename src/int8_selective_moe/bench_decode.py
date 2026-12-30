@@ -28,13 +28,21 @@ def _decode_step(model, next_tok, past_key_values):
 def _measure(model, input_ids, decode_steps):
     import torch
 
+    from .selective_moe import observe_expert_path
+
     def prefill():
         out = model(input_ids=input_ids, use_cache=True)
         return out.logits[:, -1:].argmax(-1), out.past_key_values
 
-    next_tok, past = prefill()
-    for _ in range(4):
-        next_tok, past = _decode_step(model, next_tok, past)
+    def warmup_decode():
+        token, cache = next_tok, past
+        for _ in range(4):
+            token, cache = _decode_step(model, token, cache)
+
+    expert_path, (next_tok, past) = observe_expert_path(model, prefill)
+    decode_path, _ = observe_expert_path(model, warmup_decode)
+    if decode_path != expert_path:
+        raise ValueError("Expert path changed between prefill and decode")
     del next_tok, past
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
@@ -58,6 +66,9 @@ def _measure(model, input_ids, decode_steps):
 
     batch, prompt_len = input_ids.shape
     return {
+        "expert_path": expert_path,
+        "prefill_seconds": prefill_s,
+        "decode_seconds": decode_s,
         "prefill_tok_per_sec": batch * prompt_len / prefill_s,
         "decode_tok_per_sec": batch * decode_steps / decode_s,
         "ms_per_step": decode_s * 1000 / decode_steps,
@@ -87,6 +98,8 @@ def main():
     for arm in arms:
         if arm not in ARM_SCHEME:
             parser.error(f"unknown arm {arm!r}; choose from {', '.join(ARMS)}")
+    if len(set(arms)) != len(arms) or len(set(args.batches)) != len(args.batches):
+        parser.error("Duplicate arms or batches")
     if args.prompt_len <= 0 or args.decode_steps <= 0 or any(b <= 0 for b in args.batches):
         parser.error("prompt length, decode steps, and batch sizes must be positive")
     if not torch.cuda.is_available():

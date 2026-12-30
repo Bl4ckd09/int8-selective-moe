@@ -21,9 +21,13 @@ def _evaluate(model, chunks):
     import torch
     from torch.nn.functional import cross_entropy
 
-    # Warm the Triton autotune buckets used by the eval chunks before timing.
-    for chunk in chunks:
-        model(input_ids=chunk, use_cache=False)
+    from .selective_moe import observe_expert_path
+
+    def warmup():
+        for chunk in chunks:
+            model(input_ids=chunk, use_cache=False)
+
+    expert_path, _ = observe_expert_path(model, warmup)
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
 
@@ -42,6 +46,8 @@ def _evaluate(model, chunks):
     total_nll = nll.item()
     seconds = sum(start.elapsed_time(end) for start, end in timings) / 1000
     return {
+        "expert_path": expert_path,
+        "forward_seconds": seconds,
         "perplexity": math.exp(total_nll / (chunks.numel() - len(chunks))),
         "tokens_per_second": chunks.numel() / seconds,
         "peak_vram_gb": torch.cuda.max_memory_allocated() / 1e9,
@@ -80,7 +86,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="JSON output path")
     parser.add_argument("--schemes", nargs="+", metavar="SCHEME", help="schemes to evaluate (default: all presets)")
     parser.add_argument("--smoke", action="store_true", help="evaluate 4 chunks instead of 32")
-    parser.add_argument("--grouped", action="store_true", help="fuse routed experts into one grouped W2/W4 kernel")
+    parser.add_argument("--grouped", action="store_true", help="group BF16/W2/W4 experts where supported (W8A8 stays sequential)")
     parser.add_argument("--model", default=MODEL_ID, help="Hugging Face MoE model id")
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
@@ -93,6 +99,8 @@ def main():
     from .selective_moe import PRESETS, apply_moe_quantization
 
     schemes = args.schemes or list(PRESETS)
+    if len(set(schemes)) != len(schemes):
+        parser.error("Duplicate schemes")
     for scheme in schemes:
         if scheme not in PRESETS:
             parser.error(f"unknown scheme {scheme!r}; choose from {', '.join(PRESETS)}")

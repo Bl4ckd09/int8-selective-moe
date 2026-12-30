@@ -32,13 +32,13 @@ Eval: WikiText-2 test perplexity over 32 chunks x 512 tokens (`16,384` input tok
 | `uniform_w8a8` | INT8 | INT8 | INT8 | 12.01 | 15.76 | 13.72 | 8.02 | 408 / valid / Tokyo |
 | `uniform_w4` | W4 | W4 | W4 | 10.24 | 9.76 | 7.70 | 4.50 | 408 / valid / Tokyo |
 | `selective_w4_int8` | W4 | INT8 | BF16 | **9.99** | 10.31 | 8.25 | 4.82 | 408 / valid / Tokyo |
-| `selective_w2_int8` | W2 | INT8 | BF16 | **15.98** | **7.19** | **5.13** | **3.00** | **408 / valid / Tokyo** |
+| `selective_w2_int8` | W2 | INT8 | BF16 | **15.98** | **7.19** | **5.13** | **3.00** | 408 / infinite recursion / Tokyo |
 | `uniform_w2` | W2 | W2 | W2 | 1661.53 | 6.32 | 4.28 | 2.50 | gibberish / gibberish / gibberish |
 | `selective_w2_quant_router_shared` | W2 | Shared W2, Attn INT8 | W2 | 3331.64 | 6.60 | 4.56 | 2.66 | empty / empty / empty |
 
 Key findings:
-1. **Selective 2-bit MoE prevents catastrophic collapse.** Quantizing all linear layers to 2-bit (`uniform_w2`, 2.50 bits/wt) explodes perplexity from 9.62 to **1661.53** and produces pure gibberish. Keeping shared experts and attention at dynamic INT8 and the router at BF16 (`selective_w2_int8`, 3.00 bits/wt) cuts perplexity **104x** down to **15.98**, shrinks peak VRAM **4.09x** (29.42 GB -> **7.19 GB**), and gets all three probes right (`17 * 24 = 408`, valid Python `max()` function, `Tokyo`).
-2. **Protecting shared experts and the router is the critical lever.** The ablation `selective_w2_quant_router_shared` keeps attention at INT8 but drops shared experts and the router to 2-bit. Perplexity collapses to **3331.64** with immediate EOS on all probes, proving that spending just **0.34 extra bits/weight** (0.58 GB) on shared experts and the router accounts for the entire recovery.
+1. Qwen perplexity fell from 1661.53 with uniform W2 to 15.98 with `selective_w2_int8`. Peak memory was 7.19 GB versus 29.42 GB for BF16. The selective model answered the arithmetic and geography questions correctly. Its Python function calls itself with the same list until it hits the recursion limit.
+2. Keeping attention at INT8 and moving both the shared experts and router to W2 raised perplexity to 3331.64. All three completions were empty. This comparison changes two components together, so it cannot separate their effects.
 3. **Selective 4-bit + INT8 nears lossless BF16.** `selective_w4_int8` hits **9.99 PPL** (+0.37 over BF16) at **10.31 GB** peak VRAM (2.85x smaller than BF16), beating `uniform_w4` (10.24 PPL).
 4. **End-to-end kernel progression (`results/moe_fused_l40s.json`, `results/moe_grouped_l40s.json`).** Replacing PyTorch on-the-fly dequantization with per-expert fused Triton cut HBM weight round-trips (`1.44x-1.48x`), and collapsing the 60-expert sequential loop into 2 grouped Triton launches per layer (`gate_up` + `down`, 48 launches total instead of 4,320) delivered **5.09x to 5.32x end-to-end throughput over stock HF BF16** on Modal L40S:
 
@@ -85,12 +85,14 @@ Model: `allenai/OLMoE-1B-7B-0924-Instruct` (6.9B total params, 16 layers, 64 rou
 
 | Scheme | WikiText-2 PPL | Grouped tok/s | Speedup vs BF16 | Peak VRAM (GB) | Eff. bits/wt | Probes (`17*24`, Python, Tokyo) |
 |---|---:|---:|---:|---:|---:|---|
-| `bf16` (grouped) | 14.10 | 15374.3 | 1.00x | 14.10 | 16.00 | valid / valid / Tokyo |
-| `uniform_w4` | 14.57 | 20665.1 | 1.34x | 4.46 | 4.50 | valid / valid / Tokyo |
+| `bf16` (grouped) | 14.10 | 15374.3 | 1.00x | 14.10 | 16.00 | incomplete / valid / Tokyo |
+| `uniform_w4` | 14.57 | 20665.1 | 1.34x | 4.46 | 4.50 | incomplete / valid / Tokyo |
 | `selective_w4_int8` | **14.40** | 22156.1 | **1.44x** | 4.58 | 4.64 | 408 / valid / Tokyo |
-| `selective_w2_int8` | **24.97** | **23203.3** | **1.51x** | **2.97** | **2.72** | loops / valid / Tokyo |
-| `selective_w2_quant_router_shared` | 31.79 | 22852.5 | 1.49x | 2.96 | 2.72 | loops / valid / Tokyo |
+| `selective_w2_int8` | **24.97** | **23203.3** | **1.51x** | **2.97** | **2.72** | wrong (120) / syntax error / Tokyo |
+| `selective_w2_quant_router_shared` | 31.79 | 22852.5 | 1.49x | 2.96 | 2.72 | incomplete / missing return / Tokyo |
 | `uniform_w2` | 2854.77 | 21098.4 | 1.37x | 2.78 | 2.50 | gibberish / gibberish / gibberish |
+
+The BF16 and uniform W4 arithmetic completions stop before giving a final answer. The selective W2 model gives 120 for 17 times 24 and omits the colon after Python’s `else`. The W2 router variant assigns a value but never returns a maximum for nonempty lists.
 
 Cross-model takeaway:
 1. The selective 2-bit rescue generalizes to OLMoE-1B-7B: `uniform_w2` collapses to **2854.77 PPL** (`"High High High..."`), while `selective_w2_int8` cuts PPL **114x** to **24.97** at **2.97 GB VRAM** (4.76x smaller) and **1.51x** grouped BF16 speed.

@@ -77,6 +77,15 @@ def _weights(row, scheme):
     return packed
 
 
+def _same_model(rows):
+    # Quantization changes packed sizes and replacement counts, but every
+    # scheme and batch starts with the same unquantized model.
+    first = next(iter(rows.values()))
+    for field in ("bf16_weight_gb", "counts_by_role"):
+        if any(row[field] != first[field] for row in rows.values()):
+            raise ValueError(f"Inconsistent {field} across model rows")
+
+
 def _decode(data, config):
     from .bench_decode import ARMS, ARM_SCHEME, MODEL_ID
 
@@ -102,6 +111,7 @@ def _decode(data, config):
         _rate(row, "decode_tok_per_sec", batch * steps / seconds)
         _rate(row, "ms_per_step", seconds * 1000 / steps)
         _rate(row, "prefill_tok_per_sec", batch * length / _positive(row, "prefill_seconds"))
+    _same_model(rows)
 
 
 def _moe(data, config):
@@ -120,6 +130,7 @@ def _moe(data, config):
         _weights(row, scheme)
         _metric(row, "perplexity", minimum=1)
         _rate(row, "tokens_per_second", tokens / _positive(row, "forward_seconds"))
+    _same_model(rows)
 
 
 def _linear(data, mode):
@@ -129,6 +140,8 @@ def _linear(data, mode):
             or data["timed_iterations"] != bench_int8.REPEATS or data["shape_order"] != ["M", "N", "K"]):
         raise ValueError("Linear timing configuration mismatch")
     if mode == "int8":
+        reference = "bf16_cublas"
+        exact = {"max_abs_err": 0, "rel_l2_err": 0, "cosine_sim": 1}
         groups = {shape: ("bf16_cublas", "triton_dyn_int8", "torch_int_mm") for shape in bench_int8.SHAPES}
         fields = ("m", "n", "k", "method")
     else:
@@ -136,6 +149,8 @@ def _linear(data, mode):
 
         if data["group_size"] != bench_lowbit.GROUP_SIZE:
             raise ValueError("Low-bit group size mismatch")
+        reference = "pytorch_dequant"
+        exact = {"max_abs_err": 0}
         groups = {(*shape, bits): ("bf16_cublas", "pytorch_dequant", f"triton_fused_w{bits}")
                   for shape in bench_lowbit.SHAPES for bits in (2, 4)}
         fields = ("m", "n", "k", "bits", "method")
@@ -162,6 +177,9 @@ def _linear(data, mode):
                 traffic = {"bf16_cublas": 2 * n * k, "pytorch_dequant": packed + 4 * n * k}
                 logical_bytes = 2 * m * (k + n) + traffic.get(method, packed)
                 _rate(row, "effective_gb_s", logical_bytes / (ms * 1e6))
+        for field, expected in exact.items():
+            if rows[(*group, reference)][field] != expected:
+                raise ValueError(f"Invalid {field} for {reference} reference")
 
 
 def validate_rows(data, mode, config):

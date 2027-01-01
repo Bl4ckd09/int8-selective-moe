@@ -45,6 +45,9 @@ def test_output_and_mutations(repo):
     row = dict(arm="bf16_seq", batch=1, prompt_sha256="b"*64, prefill_tok_per_sec=10,
                decode_tok_per_sec=1, ms_per_step=1000, peak_vram_gb=1)
     row.update(expert_path="sequential", decode_seconds=8, prefill_seconds=12.8)
+    counts = dict(routed_expert=3, shared_expert=0, router=1, attention=4, other=1)
+    row.update(counts_by_role=counts, replaced_by_role=dict.fromkeys(counts, 0),
+               effective_bits=16, packed_weight_gb=0.5, bf16_weight_gb=0.5)
     result = dict(results=[row, dict(row, batch=8, decode_tok_per_sec=8, prefill_seconds=102.4)],
                   model=MODEL_ID, smoke=True, arms=["bf16_seq"], batches=[1, 8], prompt_len=128, decode_steps=8)
     p.write(path, result, evidence)
@@ -92,7 +95,8 @@ def _publish(repo, mode, config, payload):
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "unknown", "rate", "step", "prefill",
-                                   "header", "prompt", "path", "zero", "bool", "bad_header", "bad_smoke"])
+                                   "header", "prompt", "path", "zero", "bool", "bad_header", "bad_smoke",
+                                   "bits", "no_replacements", "wrong_baseline", "size_drift"])
 def test_decode_rejects_bad_rows_before_hashing(repo, fault):
     data = json.loads((Path(__file__).parents[1] / "results/moe_decode_l40s.json").read_text())
     config = dict(arms=None, batches=[1, 8, 32], smoke=False, prompt_len=128, decode_steps=64)
@@ -104,6 +108,7 @@ def test_decode_rejects_bad_rows_before_hashing(repo, fault):
                    decode_seconds=row["batch"] * 64 / row["decode_tok_per_sec"])
     _publish(repo, "decode", config, data)
     first = rows[0]
+    quant = next(r for r in rows if r["arm"] == "selective_w4_bf16")
     mutations = {
         "missing": lambda: rows.pop(),
         "duplicate": lambda: rows.append(first),
@@ -118,6 +123,10 @@ def test_decode_rejects_bad_rows_before_hashing(repo, fault):
         "bool": lambda: first.update(batch=True),
         "bad_header": lambda: data.update(batches=[True, 8, 32]),
         "bad_smoke": lambda: (data.update(smoke=0), config.update(smoke=0)),
+        "bits": lambda: quant.update(effective_bits=16),
+        "no_replacements": lambda: quant["replaced_by_role"].update(routed_expert=0),
+        "wrong_baseline": lambda: first.update(effective_bits=8, packed_weight_gb=first["bf16_weight_gb"]/2),
+        "size_drift": lambda: quant.update(effective_bits=4, packed_weight_gb=quant["bf16_weight_gb"]/4),
     }
     mutations[fault]()
     with pytest.raises(ValueError):
@@ -142,13 +151,51 @@ def test_linear_rows(repo, mode):
         _publish(repo, mode, {}, data)
 
 
-def test_moe_rows(repo):
-    data = json.loads((Path(__file__).parents[1] / "results/moe_selective_l40s.json").read_text())
+@pytest.mark.parametrize("mode,field,value", [
+    ("int8", "cosine_sim", 2), ("int8", "cosine_sim", -1.1), ("int8", "cosine_sim", True),
+    ("int8", "rel_l2_err", -1), ("int8", "max_abs_err", -2), ("lowbit", "max_abs_err", -1),
+])
+def test_invalid_linear_accuracy(repo, mode, field, value):
+    data = json.loads((Path(__file__).parents[1] / f"results/{mode}_bench_l40s.json").read_text())
+    data["results"][1][field] = value
+    with pytest.raises(ValueError, match=field):
+        _publish(repo, mode, {}, data)
+
+
+def _moe_fixture(dataset="selective"):
+    data = json.loads((Path(__file__).parents[1] / f"results/moe_{dataset}_l40s.json").read_text())
     data["grouped"] = True
     config = dict(model=data["model"], grouped=True, smoke=False, schemes=[r["scheme"] for r in data["results"]])
     for row in data["results"]:
         row["expert_path"] = "sequential" if row["scheme"] == "uniform_w8a8" else "grouped"
         row["forward_seconds"] = data["input_tokens"] / row["tokens_per_second"]
+    return config, data
+
+
+@pytest.mark.parametrize("field,value", [
+    ("perplexity", 0.5), ("effective_bits", 0.1), ("packed_weight_gb", -1),
+    ("bf16_weight_gb", True), ("replaced_by_role.routed_expert", 0),
+    ("replaced_by_role.router", 1), ("counts_by_role.other", True),
+    ("counts_by_role.shared_expert", -1), ("replaced_by_role.attention", 96.0),
+    ("counts_by_role.unexpected", 0), ("replaced_by_role", None),
+])
+def test_invalid_moe_measurements(repo, field, value):
+    config, data = _moe_fixture()
+    row = next(r for r in data["results"] if r["scheme"] == "selective_w2_int8")
+    parent, _, key = field.rpartition(".")
+    (row[parent] if parent else row)[key] = value
+    with pytest.raises(ValueError):
+        _publish(repo, "moe", config, data)
+
+
+def test_no_shared_experts_and_unit_perplexity(repo):
+    config, data = _moe_fixture("olmoe")
+    data["results"][0]["perplexity"] = 1
+    _publish(repo, "moe", config, data)
+
+
+def test_moe_rows(repo):
+    config, data = _moe_fixture()
     _publish(repo, "moe", config, data)
     data["results"][1]["expert_path"] = "grouped"
     with pytest.raises(ValueError):

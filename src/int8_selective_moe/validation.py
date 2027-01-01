@@ -3,9 +3,17 @@ from itertools import product
 import math
 
 
-def _positive(row, key):
+def _metric(row, key, minimum=0, maximum=math.inf):
     value = row.get(key)
-    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+    if (type(value) not in (int, float) or not math.isfinite(value)
+            or not minimum <= value <= maximum):
+        raise ValueError(f"Invalid {key}")
+    return value
+
+
+def _positive(row, key):
+    value = _metric(row, key)
+    if value == 0:
         raise ValueError(f"Invalid {key}")
     return value
 
@@ -43,6 +51,32 @@ def _path(row, grouped):
     _positive(row, "peak_vram_gb")
 
 
+def _weights(row, scheme):
+    from .selective_moe import PRESETS, ROLES
+
+    counts, replaced = row["counts_by_role"], row["replaced_by_role"]
+    for roles in (counts, replaced):
+        if (not isinstance(roles, dict) or roles.keys() != set(ROLES)
+                or any(type(n) is not int or n < 0 for n in roles.values())):
+            raise ValueError("Invalid linear role counts")
+    if not counts["routed_expert"]:
+        raise ValueError("Missing routed experts")
+    for role in ROLES:
+        expected = 0 if PRESETS[scheme].get(role, "bf16") == "bf16" else counts[role]
+        if replaced[role] != expected:
+            raise ValueError(f"Inconsistent {role} replacements for {scheme}")
+
+    packed = _positive(row, "packed_weight_gb")
+    baseline = _positive(row, "bf16_weight_gb")
+    # Both sizes cover the same parameters, including packed metadata in the numerator.
+    bits = _positive(row, "effective_bits")
+    if not math.isclose(bits, 16 * (packed / baseline), rel_tol=1e-9):
+        raise ValueError("Inconsistent effective_bits")
+    if scheme == "bf16" and packed != baseline:
+        raise ValueError("Inconsistent BF16 weight size")
+    return packed
+
+
 def _decode(data, config):
     from .bench_decode import ARMS, ARM_SCHEME, MODEL_ID
 
@@ -57,8 +91,13 @@ def _decode(data, config):
             or data["decode_steps"] != steps or data["prompt_len"] != length):
         raise ValueError("Decode configuration mismatch")
     rows = _index(data["results"], ("arm", "batch"), set(product(arms, batches)))
+    sizes_by_arm = {}
     for (arm, batch), row in rows.items():
-        _path(row, ARM_SCHEME[arm][1])
+        scheme, grouped = ARM_SCHEME[arm]
+        _path(row, grouped)
+        packed = _weights(row, scheme)
+        if sizes_by_arm.setdefault(arm, packed) != packed:
+            raise ValueError("Weight size changed across batches")
         seconds = _positive(row, "decode_seconds")
         _rate(row, "decode_tok_per_sec", batch * steps / seconds)
         _rate(row, "ms_per_step", seconds * 1000 / steps)
@@ -78,7 +117,8 @@ def _moe(data, config):
     rows = _index(data["results"], ("scheme",), {(s,) for s in schemes})
     for (scheme,), row in rows.items():
         _path(row, config["grouped"] and PRESETS[scheme].get("routed_expert") != "int8")
-        _positive(row, "perplexity")
+        _weights(row, scheme)
+        _metric(row, "perplexity", minimum=1)
         _rate(row, "tokens_per_second", tokens / _positive(row, "forward_seconds"))
 
 
@@ -105,7 +145,10 @@ def _linear(data, mode):
         for method in methods:
             row = rows[(*group, method)]
             ms = _positive(row, "latency_ms")
+            _metric(row, "max_abs_err")
             if mode == "int8":
+                _metric(row, "rel_l2_err")
+                _metric(row, "cosine_sim", -1, 1)
                 _rate(row, "speedup", baseline / ms)
                 _rate(row, "tflops", 2 * math.prod(group) / (ms * 1e9))
             else:

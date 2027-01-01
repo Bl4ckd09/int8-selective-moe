@@ -94,9 +94,21 @@ def _publish(repo, mode, config, payload):
     return _load(path)
 
 
+def _drift(rows, field):
+    # Keep every row internally consistent, even across batches of one arm.
+    for row in rows:
+        if field == "bf16_weight_gb":
+            row["bf16_weight_gb"] *= 2
+            row["effective_bits"] /= 2
+        else:
+            row["counts_by_role"]["routed_expert"] += 3
+            row["replaced_by_role"]["routed_expert"] += 3
+
+
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "unknown", "rate", "step", "prefill",
                                    "header", "prompt", "path", "zero", "bool", "bad_header", "bad_smoke",
-                                   "bits", "no_replacements", "wrong_baseline", "size_drift"])
+                                   "bits", "no_replacements", "wrong_baseline", "size_drift",
+                                   "bf16_weight_gb", "counts_by_role"])
 def test_decode_rejects_bad_rows_before_hashing(repo, fault):
     data = json.loads((Path(__file__).parents[1] / "results/moe_decode_l40s.json").read_text())
     config = dict(arms=None, batches=[1, 8, 32], smoke=False, prompt_len=128, decode_steps=64)
@@ -109,7 +121,10 @@ def test_decode_rejects_bad_rows_before_hashing(repo, fault):
     _publish(repo, "decode", config, data)
     first = rows[0]
     quant = next(r for r in rows if r["arm"] == "selective_w4_bf16")
+    arm_rows = [r for r in rows if r["arm"] == quant["arm"]]
     mutations = {
+        "bf16_weight_gb": lambda: _drift(arm_rows, fault),
+        "counts_by_role": lambda: _drift(arm_rows, fault),
         "missing": lambda: rows.pop(),
         "duplicate": lambda: rows.append(first),
         "unknown": lambda: first.update(arm="other"),
@@ -162,6 +177,20 @@ def test_invalid_linear_accuracy(repo, mode, field, value):
         _publish(repo, mode, {}, data)
 
 
+@pytest.mark.parametrize("mode,method,field,value", [
+    ("int8", "bf16_cublas", "max_abs_err", 0.01),
+    ("int8", "bf16_cublas", "rel_l2_err", 0.01),
+    ("int8", "bf16_cublas", "cosine_sim", 0.999),
+    ("lowbit", "pytorch_dequant", "max_abs_err", 0.01),
+])
+def test_reference_accuracy(repo, mode, method, field, value):
+    data = json.loads((Path(__file__).parents[1] / f"results/{mode}_bench_l40s.json").read_text())
+    row = next(r for r in reversed(data["results"]) if r["method"] == method)
+    row[field] = value
+    with pytest.raises(ValueError, match=field):
+        _publish(repo, mode, {}, data)
+
+
 def _moe_fixture(dataset="selective"):
     data = json.loads((Path(__file__).parents[1] / f"results/moe_{dataset}_l40s.json").read_text())
     data["grouped"] = True
@@ -185,6 +214,14 @@ def test_invalid_moe_measurements(repo, field, value):
     parent, _, key = field.rpartition(".")
     (row[parent] if parent else row)[key] = value
     with pytest.raises(ValueError):
+        _publish(repo, "moe", config, data)
+
+
+@pytest.mark.parametrize("field", ["bf16_weight_gb", "counts_by_role"])
+def test_model_drift_across_schemes(repo, field):
+    config, data = _moe_fixture()
+    _drift([data["results"][-1]], field)
+    with pytest.raises(ValueError, match=field):
         _publish(repo, "moe", config, data)
 
 

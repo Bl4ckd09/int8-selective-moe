@@ -366,6 +366,15 @@ def test_build_moe_tile_map_coverage(m_total, num_experts, seed):
     _assert_tile_map(flat_ids, num_experts, 16)
 
 
+@pytest.mark.parametrize("block_m", [16, 32])
+def test_build_moe_tile_map_no_assignments(block_m):
+    flat_ids = torch.empty(0, dtype=torch.int64)
+    _assert_tile_map(flat_ids, 8, block_m)
+    experts, tokens, count = build_moe_tile_map(flat_ids, 8, block_m)
+    assert experts.device == tokens.device == count.device == flat_ids.device
+    assert (experts == 0).all()
+
+
 def test_build_moe_tile_map_empty_experts():
     flat_ids = torch.tensor([1, 1, 5, 5, 5, 1, 5], dtype=torch.int64)
     _assert_tile_map(flat_ids, 8, 4)

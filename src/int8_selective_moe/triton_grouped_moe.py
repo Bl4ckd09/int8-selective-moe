@@ -22,6 +22,13 @@ def build_moe_tile_map(
     m_total = flat_expert_ids.numel()
     device = flat_expert_ids.device
     max_tiles = (m_total + block_m - 1) // block_m + num_experts
+    if m_total == 0:
+        # Preserve padded capacity without indexing an empty permutation.
+        return (
+            torch.zeros(max_tiles, dtype=torch.int32, device=device),
+            torch.full((max_tiles * block_m,), -1, dtype=torch.int32, device=device),
+            torch.zeros(1, dtype=torch.int32, device=device),
+        )
     _, perm = torch.sort(flat_expert_ids)
     counts = torch.bincount(flat_expert_ids.to(torch.int64), minlength=num_experts)
     tiles_e = (counts + block_m - 1) // block_m
@@ -36,7 +43,7 @@ def build_moe_tile_map(
     e = expert[tile_i]
     sorted_i = tok_off[e] + (tile_i - tile_off[e]) * block_m + lane
     valid = (tile_i < n_tiles) & (sorted_i < tok_off[e] + counts[e])
-    safe = sorted_i.clamp(0, max(m_total - 1, 0))
+    safe = sorted_i.clamp(0, m_total - 1)
     tile_token_ids = torch.where(valid, perm[safe], -1).to(torch.int32)
     return tile_expert_ids, tile_token_ids, n_tiles.to(torch.int32).reshape(1)
 
